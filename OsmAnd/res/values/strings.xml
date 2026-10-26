@@ -861,6 +861,10 @@
 	Strings for OsmAnd core
 	Thx - Hardy
 -->
+	<string name="astro_ar_mode">AR mode</string>
+	<string name="astro_camera_view">Camera view</string>
+	<string name="astro_reset_field_of_view">Reset field of view</string>
+	<string name="cloud_file_name_too_long">File name is too long for this device, rename it in OsmAnd Cloud</string>
 	<string name="average_vertical_speed">Average vertical speed</string>
 	<string name="select_tracks">Select tracks</string>
 	<string name="storage_directory_visible_external">Visible external storage</string>
@@ -1012,6 +1016,7 @@
 	<string name="quick_action_tracks_select_descr">Add one or more tracks to show or hide them on the map with a single tap.</string>
 	<string name="quick_action_tracks_always_ask_descr">Tapping this action opens the list of tracks, where you can show or hide one or more of them.</string>
 	<string name="quick_action_all_tracks">All tracks</string>
+	<string name="public_transport_route_out_of_memory">The public transport route is too long to calculate on this device. Choose a closer destination.</string>
 	<string name="route_calculation_out_of_memory">The route is too long to calculate on this device. Add intermediate points or choose a closer destination.</string>
 	<string name="java_memory">Java memory</string>
 	<string name="ais_load_data_descr">Replay AIS messages from a recorded file.</string>
