@@ -1,3 +1,3 @@
-- Speed up Photo+ and terrain pointing; make tile Files denser with one row per resolution.
-- Stabilize phone aiming with an absolute filtered direction and a clear reference action.
-- Share a compact flight panel, enlarge the cursor and improve altitude/scale displays; add a flat/relief map toggle in Mixed with bidirectional pointing.
+- Start GPS recording without entering cities or dates, and see the number of saved GPS points.
+- Add, reorder or update stopovers during or after a recording without changing the saved GPS track.
+- Keep GPS recording through unscheduled stopovers until it is stopped manually.

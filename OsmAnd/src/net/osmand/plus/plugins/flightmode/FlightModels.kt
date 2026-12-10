@@ -163,6 +163,14 @@ data class FlightStop(
 	val type: FlightStopType = FlightStopType.STOPOVER,
 )
 
+/** An unplaced stop can be saved, but coordinates are always supplied as a valid pair. */
+internal fun validEditableFlightStops(stops: List<FlightStop>): Boolean =
+	stops.size <= 100 && stops.all { stop ->
+		val lat = stop.latitude
+		val lon = stop.longitude
+		(lat == null && lon == null) || (lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0)
+	}
+
 data class FlightCitySuggestion(
 	val name: String,
 	val latitude: Double,
@@ -186,6 +194,12 @@ data class FlightPlan(
 	/** Departure and arrival always remain ground endpoints; only intermediate stopovers land. */
 	fun isIntermediateStopover(index: Int): Boolean =
 		index in 1 until stops.lastIndex && stops[index].type == FlightStopType.STOPOVER
+
+	/** Without dates for every leg, a landing might be an unscheduled connection. */
+	internal fun requiresManualRecordingStop(): Boolean {
+		val schedule = preparation ?: return true
+		return !schedule.validSchedule() || schedule.scheduledFlights().size <= stops.indices.count(::isIntermediateStopover)
+	}
 
 	companion object {
 		const val MIN_TERRAIN_DETAIL_ZOOM = 9

@@ -8,7 +8,7 @@ or editing it. A simulation is not a recording and must not fetch missing tiles.
 |---|---|---|---|
 | 1 | Find a planned flight | Flight tracking → Planned flights | Local rows first; server refresh must not block them. |
 | 2 | Open a past flight | Past flights → Open | Read the chosen journal only; no upload or tile inventory. |
-| 3 | Start preparing | Planned flights → New | A local draft, not a live recording. |
+| 3 | Start preparing | Flight tracking → Create a flight recording → Plan a flight for later | A local draft. |
 | 4 | Set the route | Pick departure → arrival on the map | Named endpoints, route and distance. |
 | 5 | Change the route | Add / move / remove an intermediate stop | Geodesic legs between the chosen points. |
 | 6 | Set the schedule | Departure date/time/UTC offset → arrival | Concrete local times and offsets; invalid fields identified. |
@@ -22,8 +22,12 @@ or editing it. A simulation is not a recording and must not fetch missing tiles.
 | 14 | Download / repair coverage | Download / pause / resume / verify | Pause is distinct from ready; failures remain retryable. |
 | 15 | Enable automatic recording | Automatic departure → permission checks → Enable | Actual scheduled date/time (departure minus lead time), not merely a checkbox. |
 | 16 | Change / cancel automatic recording | Edit schedule → Apply, or Disable | Show the currently armed time until a replacement succeeds; cancellation explicit. |
-| 17 | Start a real flight early | Start recording → confirm | Switch to Live; clearly distinct from the offline test. |
+| 17 | Start a real flight immediately | Flight tracking → Create a flight recording → Start GPS recording | Live shows waiting for GPS, then the saved point count. Route and dates are optional. |
 | 18 | Publish or retrieve a flight | Server action, separately from Open | Local copy remains usable during timeout, conflict or expired edit lease. |
+| 19 | Add a missed stopover | Live or flight details → Add a stopover → Save | The stop is inserted before the final destination and can be reordered. A name can be saved before choosing a location. |
+
+A recording without a complete schedule stays active through stopovers until the user
+stops it. The scheduled layover behavior still applies when every leg has a schedule.
 
 ## Screen hierarchy
 

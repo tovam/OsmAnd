@@ -214,6 +214,45 @@ class FlightPreparationLogicTest {
     }
 
     @Test
+    fun undatedRecordingSurvivesAStopoverAndDetectsTheNextTakeoff() {
+        val plan = FlightPlan(listOf(FlightStop(""), FlightStop("")))
+        assertTrue(plan.requiresManualRecordingStop())
+        assertFalse(FlightOfflinePreparation.canSimulate(plan))
+        val settings = FlightPreparation(stopMinutes = 1)
+        var state = airborne()
+        for (s in 46..240) {
+            val fix = sample(s, alt = 500.0)
+            state = state.accept(fix, fix.timestampMillis, settings, plan.requiresManualRecordingStop())
+        }
+        assertEquals(FlightTrackingPhase.WAITING, state.phase)
+        assertEquals(1, state.completedFlights)
+        assertEquals(500.0, state.baselineAltitude!!, 0.0)
+        for (s in 241..290) {
+            val fix = sample(s, alt = 1500.0, speed = 100f)
+            state = state.accept(fix, fix.timestampMillis, settings, plan.requiresManualRecordingStop())
+        }
+        assertEquals(FlightTrackingPhase.AIRBORNE, state.phase)
+        assertEquals(1, state.completedFlights)
+    }
+
+    @Test
+    fun addingAnUnscheduledStopoverKeepsRecordingAndDoesNotRequireMapPlacement() {
+        val from = FlightStop("A", 45.0, 10.0)
+        val to = FlightStop("C", 46.0, 11.0)
+        val initial = FlightPlan(listOf(from, to), preparation = FlightPreparation(departureMillis = base, arrivalMillis = base + 300_000))
+        assertFalse(initial.requiresManualRecordingStop())
+        val withStopover = initial.copy(stops = listOf(from, FlightStop("B"), to))
+        assertTrue(validEditableFlightStops(withStopover.stops))
+        assertTrue(withStopover.requiresManualRecordingStop())
+        assertFalse(FlightOfflinePreparation.canSimulate(withStopover))
+        val scheduled = withStopover.copy(preparation = initial.preparation!!.copy(
+            additionalFlights = listOf(FlightScheduledLeg(base + 400_000, base + 700_000)),
+        ))
+        assertFalse(scheduled.requiresManualRecordingStop())
+        assertFalse(validEditableFlightStops(listOf(from, FlightStop("B", 45.1), to)))
+    }
+
+    @Test
     fun missingGpsBadAccuracyAndClockReversalNeverCountAsLanding() {
         var state = airborne()
         for (s in 46..140) state = accept(state, sample(s))

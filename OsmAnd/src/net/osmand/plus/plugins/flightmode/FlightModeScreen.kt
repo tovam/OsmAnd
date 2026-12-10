@@ -250,6 +250,7 @@ fun FlightModeScreen(
 	onDismissDuplicateImport: () -> Unit,
 	onSavePreparation: (Boolean) -> Unit = {},
 	onNewPreparation: (Boolean) -> Unit = {},
+	onStartNewLive: () -> Unit = {},
 	onPreloadPreparation: (FlightOfflineQuote) -> Unit = {},
 	onCancelPreparationDownload: () -> Unit = {},
 	onRehearsePreparation: () -> Unit = {},
@@ -305,7 +306,7 @@ fun FlightModeScreen(
 	) {
 		val safeDrawingInsets = WindowInsets.safeDrawing
 		var includeFutureProfile by rememberSaveable(state.journeyId) { mutableStateOf(true) }
-		var editLiveRoute by remember(state.journeyId) { mutableStateOf(false) }
+		var routeEditor by remember(state.journeyId) { mutableStateOf<Boolean?>(null) }
         var previousLiveStops by remember(state.journeyId) { mutableStateOf<List<FlightStop>?>(null) }
         val onTilePrecision: (Boolean, Int) -> Unit = { satellite, zoom ->
             val preparation = state.plan.preparation ?: FlightPreparation()
@@ -314,11 +315,13 @@ fun FlightModeScreen(
             }
             onUpdatePlan(state.plan.copy(preparation = preparation.copy(bands = bands)))
         }
-		if (editLiveRoute && state.sessionMode == FlightSessionMode.LIVE)
-			FlightLiveRouteEditor(state, { draft ->
-                previousLiveStops = state.plan.stops
-                onUpdatePlan(draft)
-            }, { editLiveRoute = false })
+		routeEditor?.let { addStopover ->
+			FlightRouteEditor(state.plan, addStopover, { stops ->
+				if (state.sessionMode == FlightSessionMode.LIVE) previousLiveStops = state.plan.stops
+				onUpdatePlan(state.plan.copy(stops = stops))
+				routeEditor = null
+			}, { routeEditor = null })
+		}
 		if (showCloudLibrary) FlightCloudScreen(state, { showCloudLibrary = false }, onOpenJourney, onSaveJourney,
 			cloud, cloudSelectedKey, when (state.page) { FlightPage.PLANS -> 1; FlightPage.JOURNEYS -> 2; else -> 0 }, onLocalJourneyRemoved,
 			initialSettings = cloudSelectedKey == null)
@@ -405,30 +408,31 @@ fun FlightModeScreen(
 			Box(Modifier.weight(1f).fillMaxWidth()) {
 			when (state.page) {
 				FlightPage.HOME, FlightPage.PLANS, FlightPage.JOURNEYS -> FlightWorkspaceHome(state, onPageChange,
-					onOpenJourney, onOpenJourneyDetails, onNewPreparation, onImportTrip, onSelectInternalTrack, onClose, openCloud)
+					onOpenJourney, onOpenJourneyDetails, { onNewPreparation(false) }, onStartNewLive,
+					onImportTrip, onSelectInternalTrack, onClose, openCloud)
 				FlightPage.DETAIL -> FlightDetailScreen(state, { page ->
 					if (page == FlightPage.MAP && state.liveState.running) onReturnLive()
 					onPageChange(page)
 				}, { section -> preparationSection = section; onPageChange(FlightPage.PREPARE) },
 					onSaveJourney, onExportJourney, onUpdateJourneyName, onStartLive, onStopLive,
-					onDisarmPreparation, onSimulateLive, onOfflineSimulation, onSetRecordingPolicy, { onNewPreparation(true) }, onSetIgnoredTimeRanges)
-				FlightPage.LIVE -> Column(Modifier.fillMaxSize()) {
-					CompactAction(stringResource(R.string.flight_route_edit), FlightBlue, { editLiveRoute = true })
-					Box(Modifier.weight(1f)) { FlightLiveScreen(state,onStopLive,onToggleLiveMicrophone,onPhotoAction,onSetRecordingPolicy,onWebSharing) }
-				}
+					onDisarmPreparation, onSimulateLive, onOfflineSimulation, onSetRecordingPolicy, { onNewPreparation(true) },
+					onSetIgnoredTimeRanges, { routeEditor = it })
+				FlightPage.LIVE -> FlightLiveScreen(state, onStopLive, onToggleLiveMicrophone, onPhotoAction,
+					onSetRecordingPolicy, onWebSharing, { routeEditor = it })
 				FlightPage.PREPARE -> key(state.journeyId) { FlightPlanningScreen(state,onUpdatePlan,
 					onSavePreparation,onPreloadPreparation,onCancelPreparationDownload,onRehearsePreparation,
 					onStartLive,onPreparationPermissions,
 					{ onPageChange(FlightPage.PLANS) },
 					onUpdateStop, onSelectCity, onDismissCitySuggestions,
 					onDisarmPreparation, { onPageChange(FlightPage.DETAIL) }, preparationSection,
-					{ FlightBottomNavigation(state, onPageChange) }, { onPageChange(FlightPage.JOURNAL) }) }
+					{ FlightBottomNavigation(state, onPageChange) }, { onPageChange(FlightPage.JOURNAL) }, { routeEditor = true }) }
 				FlightPage.MAP -> MapScreen(
 					onMapBounds = onSplitMapBounds,
 					state = state,
 					includeFutureProfile = includeFutureProfile,
 					onIncludeFutureProfile = { includeFutureProfile = it },
-					onEditLiveRoute = { editLiveRoute = true },
+					onEditLiveRoute = { routeEditor = false },
+					onAddStopover = { routeEditor = true },
                     onUndoLiveRoute = previousLiveStops?.let { stops -> {
                         onUpdatePlan(state.plan.copy(stops = stops)); previousLiveStops = null
                     } },
@@ -821,6 +825,7 @@ private fun MapScreen(
 	includeFutureProfile: Boolean,
 	onIncludeFutureProfile: (Boolean) -> Unit,
 	onEditLiveRoute: () -> Unit,
+	onAddStopover: () -> Unit,
     onUndoLiveRoute: (() -> Unit)?,
 	mapView: OsmandMapTileView?,
 	onClose: () -> Unit,
@@ -854,7 +859,8 @@ private fun MapScreen(
 			CompactAction(stringResource(R.string.flight_map_points_short),
 				if (state.showTrackPoints) FlightOrange else FlightMuted, { onShowTrackPoints(!state.showTrackPoints) })
 			if (state.sessionMode == FlightSessionMode.LIVE) {
-				CompactAction(stringResource(R.string.flight_route_edit), FlightBlue, onEditLiveRoute)
+				CompactAction(stringResource(R.string.flight_add_stopover), FlightBlue, onAddStopover)
+				CompactAction(stringResource(R.string.flight_edit_itinerary), FlightBlue, onEditLiveRoute)
 				onUndoLiveRoute?.let { CompactAction(stringResource(R.string.flight_route_undo), FlightMuted, it) }
 			} else CompactAction(stringResource(R.string.flight_range_edit_short), FlightMuted, { editRanges = true })
 		}

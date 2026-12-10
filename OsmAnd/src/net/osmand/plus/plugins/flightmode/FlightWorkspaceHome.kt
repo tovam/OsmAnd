@@ -27,7 +27,8 @@ internal fun FlightWorkspaceHome(
     onPage: (FlightPage) -> Unit,
     onOpen: (String) -> Unit,
     onDetails: (String) -> Unit,
-    onNew: (Boolean) -> Unit,
+    onPlanNew: () -> Unit,
+    onRecordNew: () -> Unit,
     onImport: () -> Unit,
     onInternalTrack: () -> Unit,
     onClose: () -> Unit,
@@ -39,6 +40,7 @@ internal fun FlightWorkspaceHome(
     var locationFilter by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var filterMenu by remember { mutableStateOf(false) }
+    var create by rememberSaveable { mutableStateOf(false) }
     val planned =
         when (state.page) {
             FlightPage.PLANS -> true
@@ -62,9 +64,6 @@ internal fun FlightWorkspaceHome(
                 fontSize = 18.sp,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { onNew(false) }) {
-                Text(stringResource(R.string.flight_plan_new), fontSize = 12.sp)
-            }
             Box {
                 TextButton(onClick = { menu = true }) {
                     Text(stringResource(R.string.shared_string_more), fontSize = 12.sp)
@@ -107,6 +106,13 @@ internal fun FlightWorkspaceHome(
                     )
                 }
             }
+        }
+        Button(
+            onClick = { create = true },
+            enabled = !state.loadingTrip,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            Text(stringResource(R.string.flight_create_tracking))
         }
         FlightActiveRecordingStrip(state, onOpen, onDetails)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -188,6 +194,33 @@ internal fun FlightWorkspaceHome(
         (state.tripLoadError ?: state.journeySaveError ?: state.journeyMessage)?.let {
             Text(it, color = Color(0xFFFFCC66), fontSize = 12.sp, modifier = Modifier.padding(8.dp))
         }
+    }
+    if (create) {
+        AlertDialog(
+            onDismissRequest = { create = false },
+            title = { Text(stringResource(R.string.flight_create_tracking)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.flight_create_tracking_hint))
+                    if (state.activeRecording.running) {
+                        Text(stringResource(R.string.flight_detail_other_recording))
+                    }
+                    Button(
+                        onClick = { create = false; onRecordNew() },
+                        enabled = !state.activeRecording.running && !state.loadingTrip,
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    ) { Text(stringResource(R.string.flight_start_gps_now)) }
+                    OutlinedButton(
+                        onClick = { create = false; onPlanNew() },
+                        enabled = !state.loadingTrip,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.flight_plan_for_later)) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { create = false }) { Text(stringResource(R.string.shared_string_cancel)) }
+            },
+        )
     }
 }
 

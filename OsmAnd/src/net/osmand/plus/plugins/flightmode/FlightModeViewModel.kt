@@ -595,25 +595,43 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 	fun newPreparation(repeatRoute: Boolean) {
 		runJournalNavigation {
 			savePendingLocalChanges()
-			FlightNetworkAccess.release(offlineOwner)
-			val previous = uiState.plan
-			val plan = if (repeatRoute) previous.copy(preparation = (previous.preparation ?: FlightPreparation()).copy(
-				departureMillis = 0, arrivalMillis = 0, automatic = false, additionalFlights = emptyList()))
-			else FlightPlan(listOf(FlightStop(app.getString(net.osmand.plus.R.string.flight_plan_departure)),
-				FlightStop(app.getString(net.osmand.plus.R.string.flight_plan_arrival))), preparation = FlightPreparation())
-			simulationJob?.cancel()
-			simulationOriginal = null
-			replayEngine = null
-			terrainStreamingEngine.reset()
-			uiState = FlightUiState(page = FlightPage.PREPARE, plan = plan, profile = FlightProfilePlanner.build(plan),
-				journeyId = UUID.randomUUID().toString(), journeyDirty = true,
-				activeRecording = FlightRecordingService.state.value,
-				windowPlacement = uiState.windowPlacement, savedJourneys = uiState.savedJourneys,
-				localSchedules = uiState.localSchedules, localSchedulesLoaded = uiState.localSchedulesLoaded,
-				scheduleRequirementsMet = uiState.scheduleRequirementsMet, recordingPolicy = uiState.recordingPolicy,
-				offlineAssets = if (repeatRoute) uiState.offlineAssets else FlightOfflineAssets())
+			initializeNewFlight(repeatRoute)
 			schedulePreparationSimulation()
 			schedulePhotoPersistence()
+		}
+	}
+
+	private fun initializeNewFlight(repeatRoute: Boolean) {
+		FlightNetworkAccess.release(offlineOwner)
+		val previous = uiState.plan
+		val plan = if (repeatRoute) previous.copy(preparation = (previous.preparation ?: FlightPreparation()).copy(
+			departureMillis = 0, arrivalMillis = 0, automatic = false, additionalFlights = emptyList()))
+		else FlightPlan(listOf(FlightStop(app.getString(net.osmand.plus.R.string.flight_plan_departure)),
+			FlightStop(app.getString(net.osmand.plus.R.string.flight_plan_arrival))), preparation = FlightPreparation())
+		simulationJob?.cancel()
+		liveTimelineJob?.cancel()
+		simulationOriginal = null
+		replayEngine = null
+		terrainStreamingEngine.reset()
+		uiState = FlightUiState(page = FlightPage.PREPARE, plan = plan, profile = FlightProfilePlanner.build(plan),
+			journeyId = UUID.randomUUID().toString(), journeyDirty = true, loadingTrip = uiState.loadingTrip,
+			activeRecording = FlightRecordingService.state.value,
+			windowPlacement = uiState.windowPlacement, savedJourneys = uiState.savedJourneys,
+			localSchedules = uiState.localSchedules, localSchedulesLoaded = uiState.localSchedulesLoaded,
+			scheduleRequirementsMet = uiState.scheduleRequirementsMet, recordingPolicy = uiState.recordingPolicy,
+			offlineAssets = if (repeatRoute) uiState.offlineAssets else FlightOfflineAssets())
+	}
+
+	fun startNewLive() {
+		if (liveStartJob?.isActive == true || uiState.loadingTrip) return
+		runJournalNavigation {
+			savePendingLocalChanges()
+			policySaveJob?.join()
+			check(!FlightRecordingService.state.value.running) {
+				app.getString(net.osmand.plus.R.string.flight_live_already_running)
+			}
+			initializeNewFlight(repeatRoute = false)
+			startSavedLive(saveLocalJournal())
 		}
 	}
 
@@ -838,13 +856,18 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 		if(plan==uiState.plan)return
 		val liveRouteChanged = uiState.sessionMode == FlightSessionMode.LIVE && (plan.stops != uiState.plan.stops || plan.preparation != uiState.plan.preparation)
 		if (liveRouteChanged) {
-			if (!FlightOfflinePreparation.canSimulate(plan)) return
+			if (!validEditableFlightStops(plan.stops)) return
 			// Update the active journey on the serial recorder; do not re-arm its original departure.
 			val safePlan = uiState.plan.copy(stops = plan.stops, preparation = plan.preparation)
-			try { FlightRecordingService.route(getApplication(), uiState.journeyId, safePlan.stops, safePlan.preparation) }
+			try {
+				val live = FlightRecordingService.state.value
+				if (live.running && live.journeyId == uiState.journeyId) {
+					FlightRecordingService.route(getApplication(), uiState.journeyId, safePlan.stops, safePlan.preparation)
+				}
+			}
 			catch (error: Exception) { uiState = uiState.copy(journeyMessage = error.message); return }
 			liveTimelineJob?.cancel()
-			uiState = uiState.copy(plan = safePlan, journeyDirty = true)
+			uiState = uiState.copy(plan = safePlan, journeyName = FlightJourneyNaming.updated(uiState.journeyName, uiState.plan, safePlan), journeyDirty = true)
 			rebuildLiveTimeline(uiState.liveState)
 			schedulePhotoPersistence()
 			return
@@ -934,13 +957,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 				}
 				val prepared=saveLocalJournal()
 				if (!journalOperations.isCurrent(operation) || uiState.journeyId != prepared.id) return@launch
-				livePredictor.reset()
-				replayEngine=null
-				uiState=uiState.copy(page=FlightPage.MAP,sessionMode=FlightSessionMode.LIVE,
-					showTrackPoints=true,
-					replayPlaying=false,windowPhotoOverlay=FlightWindowPhotoOverlay(),snapshot=null,
-					liveState=FlightLiveState(journeyId=prepared.id))
-				FlightRecordingService.start(app,prepared.id)
+				startSavedLive(prepared)
 			} catch(e:CancellationException) { throw e }
 			catch(e:Exception) {
 				if (!journalOperations.isCurrent(operation)) return@launch
@@ -949,6 +966,15 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 					liveState=uiState.liveState.copy(journeyId=uiState.journeyId, running=false, error=message))
 			}
 		}
+	}
+
+	private fun startSavedLive(journey: FlightJourney) {
+		FlightRecordingService.start(app, journey.id)
+		livePredictor.reset()
+		replayEngine = null
+		uiState = uiState.copy(page = FlightPage.LIVE, sessionMode = FlightSessionMode.LIVE,
+			showTrackPoints = true, replayPlaying = false, windowPhotoOverlay = FlightWindowPhotoOverlay(),
+			snapshot = null, liveState = FlightLiveState(journeyId = journey.id))
 	}
 
 	private var liveStartJob: Job? = null

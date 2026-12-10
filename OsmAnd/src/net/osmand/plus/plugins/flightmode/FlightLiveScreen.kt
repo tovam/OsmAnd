@@ -58,6 +58,7 @@ internal fun FlightLiveScreen(
     onPhoto: () -> Unit,
     onPolicy: (FlightRecordingPolicy) -> Unit,
     onWebSharing: (Boolean) -> Unit,
+    onRoute: (Boolean) -> Unit,
 ) {
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var confirmStop by remember { mutableStateOf(false) }
@@ -70,6 +71,7 @@ internal fun FlightLiveScreen(
         }
     }
     val live = state.recordingForSelectedFlight()
+    val manualStop = !live.simulation && state.plan.requiresManualRecordingStop()
     val fix = if (live.running) live.latest else state.snapshot?.sample
     val age =
         live.fixAgeSeconds(flightDisplayElapsed(now, SystemClock.elapsedRealtime()))
@@ -82,11 +84,28 @@ internal fun FlightLiveScreen(
             FlightTrackingPhase.STOPPED -> R.string.flight_live_stopped
         }
     Column(Modifier.fillMaxSize().background(Color(0xFF0A0F13)).padding(horizontal = 8.dp)) {
-        Row {
-            PlanAction(stringResource(R.string.flight_live_camera), onPhoto, enabled = live.running)
-        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Text(state.journeyName, color = Color.White, fontSize = 16.sp)
+            val savedPoints = live.trip?.samples?.size ?: 0
+            val status = when {
+                live.error != null -> R.string.flight_gps_not_recording
+                live.tracking.phase == FlightTrackingPhase.STOPPED -> R.string.flight_live_stopped
+                live.tracking.phase == FlightTrackingPhase.LANDED -> R.string.flight_live_landed
+                !live.running -> R.string.flight_gps_starting
+                live.simulation -> R.string.flight_detail_simulated
+                live.tracking.phase == FlightTrackingPhase.LAYOVER -> R.string.flight_layover
+                savedPoints == 0 -> R.string.flight_gps_waiting_for_points
+                else -> R.string.flight_gps_recording
+            }
+            Text(stringResource(status), style = MaterialTheme.typography.titleMedium)
+            if (live.running && !live.simulation) {
+                Text(stringResource(R.string.flight_gps_saved_points, savedPoints), color = Color.LightGray)
+                FlightLiveFixNotice(live)
+                if (manualStop) {
+                    Text(stringResource(R.string.flight_gps_manual_stop_hint), color = Color.LightGray, fontSize = 12.sp)
+                }
+            }
+            FlightRouteActions(state.plan, onRoute)
+            PlanAction(stringResource(R.string.flight_live_camera), onPhoto, enabled = live.running)
             if(live.simulation) Text(stringResource(R.string.flight_immersion_sources),color=Color(0xFFFFBD39),fontSize=11.sp)
             Text(
                 if (live.journeyId != null && live.journeyId == state.journeyId)
@@ -154,7 +173,7 @@ internal fun FlightLiveScreen(
                     "%+.0f m".format((fix?.altitudeMeters ?: it) - it),
                 )
             }
-            live.tracking.slowSinceMillis?.let { since ->
+            live.tracking.slowSinceMillis?.takeUnless { manualStop }?.let { since ->
                 val remaining =
                     ((state.plan.preparation ?: FlightPreparation()).stopMinutes * 60L -
                             ((fix?.timestampMillis ?: since) - since) / 1000)

@@ -180,7 +180,7 @@ class FlightRecordingService : Service(), LocationListener {
                 val longitudes = intent.getDoubleArrayExtra("routeLongitudes") ?: return@post
                 val types = intent.getStringArrayExtra("routeTypes") ?: return@post
                 if (
-                    names.size !in 2..100 ||
+                    names.size > 100 ||
                         latitudes.size != names.size ||
                         longitudes.size != names.size ||
                         types.size != names.size
@@ -190,8 +190,8 @@ class FlightRecordingService : Service(), LocationListener {
                     names.indices.map { i ->
                         FlightStop(
                             names[i].take(256),
-                            latitudes[i],
-                            longitudes[i],
+                            latitudes[i].takeUnless(Double::isNaN),
+                            longitudes[i].takeUnless(Double::isNaN),
                             runCatching { FlightStopType.valueOf(types[i]) }
                                 .getOrDefault(FlightStopType.STOPOVER),
                         )
@@ -201,7 +201,7 @@ class FlightRecordingService : Service(), LocationListener {
                         FlightPreparation.fromJson(org.json.JSONObject(it))
                     } ?: current.plan.preparation
                 val plan = current.plan.copy(stops = stops, preparation = preparation)
-                if (FlightOfflinePreparation.canSimulate(plan)) {
+                if (validEditableFlightStops(stops)) {
                     journey = current.copy(plan = plan)
                     if (updates.value.simulation)
                         updates.value = updates.value.copy(simulationPlan = plan)
@@ -492,11 +492,13 @@ class FlightRecordingService : Service(), LocationListener {
         if (stopping) return
         try {
             val previousState = tracking
+            val plan = journey!!.plan
             tracking =
                 tracking.accept(
                     sample,
                     nowMillis,
-                    journey!!.plan.preparation ?: FlightPreparation(),
+                    plan.preparation ?: FlightPreparation(),
+                    keepRecordingAfterLanding = !simulatedStart && plan.requiresManualRecordingStop(),
                 )
             val elapsed = SystemClock.elapsedRealtime()
             if (
@@ -509,7 +511,6 @@ class FlightRecordingService : Service(), LocationListener {
                 lastStateSave = elapsed
             }
             val previous = samples.lastOrNull()
-            val plan = journey!!.plan
             val normalDecision =
                 FlightRecordingDecisions.decide(
                     recordingPolicy,
@@ -517,6 +518,7 @@ class FlightRecordingService : Service(), LocationListener {
                     sample,
                     landed =
                         tracking.phase == FlightTrackingPhase.LANDED ||
+                            tracking.completedFlights > previousState.completedFlights ||
                             (tracking.phase == FlightTrackingPhase.LAYOVER &&
                                 previousState.phase != tracking.phase),
                     previousRouteDeviationMeters =
@@ -1040,7 +1042,7 @@ class FlightRecordingService : Service(), LocationListener {
             stops: List<FlightStop>,
             preparation: FlightPreparation? = null,
         ) {
-            require(stops.size in 2..100 && FlightOfflinePreparation.canSimulate(FlightPlan(stops)))
+            require(validEditableFlightStops(stops))
             context.startService(
                 Intent(context, FlightRecordingService::class.java)
                     .setAction(ROUTE)
@@ -1049,11 +1051,11 @@ class FlightRecordingService : Service(), LocationListener {
                     .putExtra("routeNames", stops.map { it.name.take(256) }.toTypedArray())
                     .putExtra(
                         "routeLatitudes",
-                        stops.map { requireNotNull(it.latitude) }.toDoubleArray(),
+                        stops.map { it.latitude ?: Double.NaN }.toDoubleArray(),
                     )
                     .putExtra(
                         "routeLongitudes",
-                        stops.map { requireNotNull(it.longitude) }.toDoubleArray(),
+                        stops.map { it.longitude ?: Double.NaN }.toDoubleArray(),
                     )
                     .putExtra("routeTypes", stops.map { it.type.name }.toTypedArray())
             )

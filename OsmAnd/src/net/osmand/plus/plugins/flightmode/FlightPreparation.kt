@@ -253,10 +253,11 @@ data class FlightTrackingState(
         sample: FlightSample,
         nowMillis: Long,
         plan: FlightPreparation,
+        keepRecordingAfterLanding: Boolean = false,
     ): FlightTrackingState {
         if (phase == FlightTrackingPhase.LANDED || phase == FlightTrackingPhase.STOPPED) return this
         val resumed = resumeIfDue(nowMillis, plan)
-        if (resumed != this) return resumed.accept(sample, nowMillis, plan)
+        if (resumed != this) return resumed.accept(sample, nowMillis, plan, keepRecordingAfterLanding)
         if (phase == FlightTrackingPhase.LAYOVER) return this
         val reliable =
             nowMillis - sample.timestampMillis in -2000..15_000 &&
@@ -289,7 +290,7 @@ data class FlightTrackingState(
         val baseline = baselineAltitude ?: sample.altitudeMeters?.takeIf {
             speed != null && speed <= plan.stopSpeedKmh.coerceIn(1, 10)
         }
-        val waitingForPlannedFlight = completedFlights == 0 || plan.scheduledFlights().size > completedFlights
+        val waitingForPlannedFlight = keepRecordingAfterLanding || completedFlights == 0 || plan.scheduledFlights().size > completedFlights
         if (phase == FlightTrackingPhase.WAITING && (waitingForPlannedFlight || speed == null || speed >= plan.airborneSpeedKmh)) {
             val fast =
                 if (speed != null && speed >= plan.airborneSpeedKmh)
@@ -333,6 +334,13 @@ data class FlightTrackingState(
             since != null &&
                 sample.timestampMillis - since >= plan.stopMinutes.coerceIn(1, 10) * 60_000L
         val completed = completedFlights + if (landed && phase == FlightTrackingPhase.AIRBORNE) 1 else 0
+        if (landed && keepRecordingAfterLanding) {
+            return FlightTrackingState(
+                baselineAltitude = sample.altitudeMeters,
+                lastFixMillis = sample.timestampMillis,
+                completedFlights = completed,
+            )
+        }
         val next =
             if (landed)
                 plan.scheduledFlights().getOrNull(completed)?.takeIf { it.departureMillis > 0 }

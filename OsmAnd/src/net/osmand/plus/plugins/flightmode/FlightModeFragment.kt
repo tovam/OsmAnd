@@ -61,8 +61,17 @@ class FlightModeFragment : BaseFullScreenFragment() {
 			it.handleOnResume()
 			app.osmandMap.mapView.refreshMap()
 		})
+	private var startNewFlightAfterPermission = false
+	private var flightIdAwaitingPermission: String? = null
 	private val locationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-		if (granted[Manifest.permission.ACCESS_FINE_LOCATION]==true) viewModel.startLive()
+		val newFlight = startNewFlightAfterPermission
+		val flightId = flightIdAwaitingPermission
+		startNewFlightAfterPermission = false
+		flightIdAwaitingPermission = null
+		if (granted[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+			if (newFlight || (flightId != null && flightId == viewModel.uiState.journeyId)) startLive(newFlight)
+		}
+		else android.widget.Toast.makeText(requireContext(), R.string.flight_gps_permission_needed, android.widget.Toast.LENGTH_LONG).show()
 	}
 	private val microphonePermissionLauncher = registerForActivityResult(
 		ActivityResultContracts.RequestPermission()
@@ -108,8 +117,16 @@ class FlightModeFragment : BaseFullScreenFragment() {
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
+		startNewFlightAfterPermission = savedInstanceState?.getBoolean("startNewFlightAfterPermission") == true
+		flightIdAwaitingPermission = savedInstanceState?.getString("flightIdAwaitingPermission")
 		viewModel = ViewModelProvider(this)[FlightModeViewModel::class.java]
 		requireActivity().onBackPressedDispatcher.addCallback(this, backPressedCallback)
+	}
+
+	override fun onSaveInstanceState(outState: Bundle) {
+		super.onSaveInstanceState(outState)
+		outState.putBoolean("startNewFlightAfterPermission", startNewFlightAfterPermission)
+		outState.putString("flightIdAwaitingPermission", flightIdAwaitingPermission)
 	}
 
 	override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -145,7 +162,8 @@ class FlightModeFragment : BaseFullScreenFragment() {
 						)
 					},
 					onSelectInternalTrack = ::openInternalTrack,
-					onStartLive = ::startLiveWithPermission,
+					onStartLive = { startLiveWithPermission(newFlight = false) },
+					onStartNewLive = { startLiveWithPermission(newFlight = true) },
 					onUpdateStop = viewModel::updateStop,
 					onSelectCity = viewModel::selectCity,
 					onDismissCitySuggestions = viewModel::dismissCitySuggestions,
@@ -350,10 +368,18 @@ class FlightModeFragment : BaseFullScreenFragment() {
 		super.onDestroyView()
 	}
 
-	private fun startLiveWithPermission() {
-		if (ContextCompat.checkSelfPermission(requireContext(),Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)
-			viewModel.startLive()
-		else locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION))
+	private fun startLiveWithPermission(newFlight: Boolean) {
+		if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+			startLive(newFlight)
+		} else {
+			startNewFlightAfterPermission = newFlight
+			flightIdAwaitingPermission = if (newFlight) null else viewModel.uiState.journeyId
+			locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+		}
+	}
+
+	private fun startLive(newFlight: Boolean) {
+		if (newFlight) viewModel.startNewLive() else viewModel.startLive()
 	}
 
 	private fun showPreparationPermissions() {

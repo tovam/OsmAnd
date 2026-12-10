@@ -1,5 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="flight_create_tracking">Créer un suivi</string>
+    <string name="flight_create_tracking_hint">Tu peux démarrer le GPS tout de suite et ajouter les villes et les escales plus tard, même après l’enregistrement.</string>
+    <string name="flight_start_gps_now">Démarrer l’enregistrement GPS</string>
+    <string name="flight_plan_for_later">Préparer un vol pour plus tard</string>
+    <string name="flight_gps_permission_needed">Autorise la position précise pour démarrer l’enregistrement GPS.</string>
+    <string name="flight_gps_starting">Démarrage du GPS…</string>
+    <string name="flight_gps_waiting_for_points">En attente du premier point GPS…</string>
+    <string name="flight_gps_recording">Enregistrement GPS en cours</string>
+    <string name="flight_gps_not_recording">Enregistrement GPS indisponible</string>
+    <string name="flight_gps_saved_points">Points GPS enregistrés : %1$d</string>
+    <string name="flight_gps_manual_stop_hint">Le GPS continue d’enregistrer pendant les escales. Arrête-le après le dernier vol.</string>
+    <string name="flight_add_stopover">Ajouter une escale</string>
+    <string name="flight_edit_itinerary">Modifier l’itinéraire</string>
+    <string name="flight_route_optional_hint">Les escales s’ajoutent avant la destination finale. Tu peux enregistrer les noms des villes sans les placer. Modifier l’itinéraire ne change pas les points GPS enregistrés.</string>
+    <string name="flight_route_city_located">Position sur la carte confirmée</string>
+    <string name="flight_route_city_not_located">Choisis une ville dans les résultats ou place-la sur la carte.</string>
+    <string name="flight_route_place_city">Placer sur la carte</string>
+    <string name="flight_route_make_waypoint">Transformer en point de survol</string>
+    <string name="flight_route_make_stopover">Transformer en escale</string>
+    <string name="flight_live_stop">Arrêter l’enregistrement GPS</string>
     <string name="flight_relief_map_enable">Projeter la carte sur le relief téléchargé</string>
     <string name="flight_relief_map_disable">Revenir à la carte plane</string>
     <string name="flight_relief_map_waiting">En attente du relief téléchargé…</string>

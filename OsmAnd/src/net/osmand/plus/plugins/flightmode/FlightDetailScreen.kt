@@ -30,6 +30,7 @@ internal fun FlightDetailScreen(
     onPolicy: (FlightRecordingPolicy) -> Unit,
     onClone: () -> Unit,
     onIgnoredTimes: (List<FlightTimeRange>, Boolean, List<FlightTimeRange>) -> Unit,
+    onRoute: (Boolean) -> Unit,
 ) {
     val prepared = state.sessionMode == FlightSessionMode.PREPARE && !state.simulatedJourney
     val active = state.activeRecording.takeIf { it.journeyId == state.journeyId && it.running }
@@ -38,7 +39,6 @@ internal fun FlightDetailScreen(
         else !state.trip?.samples.isNullOrEmpty() || active != null
     val summary = state.savedJourneys.firstOrNull { it.id == state.journeyId }
     var tests by remember { mutableStateOf(false) }
-    var confirmStart by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
     var editingName by remember { mutableStateOf(false) }
     var showPolicy by remember { mutableStateOf(false) }
@@ -95,8 +95,14 @@ internal fun FlightDetailScreen(
                 color = Color.Gray,
                 fontSize = 11.sp,
             )
+            if (prepared) {
+                Button(onClick = onStart, enabled = !state.activeRecording.running && !state.loadingTrip && !state.savingJourney,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.flight_start_gps_now))
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(
+                FilledTonalButton(
                     onClick = { onPage(FlightPage.MAP) },
                     enabled = canView && !state.simulationLoading && !state.loadingTrip,
                     modifier = Modifier.weight(1f),
@@ -162,12 +168,12 @@ internal fun FlightDetailScreen(
                 ?.takeIf { state.liveState.journeyId == state.journeyId }
                 ?.let { Text(it, color = Color(0xFFFFCC66), fontSize = 11.sp) }
         }
+        if (!state.simulatedJourney && state.journeyId != null) {
+            item { FlightRouteActions(state.plan, onRoute) }
+        }
         if (prepared)
             item {
                 Row {
-                    TextButton(onClick = { onPlanSection(0) }) {
-                        Text(stringResource(R.string.flight_detail_route), fontSize = 12.sp)
-                    }
                     TextButton(onClick = { onPlanSection(1) }) {
                         Text(stringResource(R.string.flight_detail_downloads), fontSize = 12.sp)
                     }
@@ -211,12 +217,6 @@ internal fun FlightDetailScreen(
                             Text(stringResource(R.string.flight_plan_disarm), fontSize = 12.sp)
                         }
                 }
-                TextButton(
-                    onClick = { confirmStart = true },
-                    enabled = canView && !state.activeRecording.running && !state.loadingTrip,
-                ) {
-                    Text(stringResource(R.string.flight_detail_start_real), fontSize = 12.sp)
-                }
                 if (state.activeRecording.running)
                     Text(
                         stringResource(R.string.flight_detail_other_recording),
@@ -228,9 +228,6 @@ internal fun FlightDetailScreen(
         if (active != null)
             item {
                 DetailSection(R.string.flight_detail_recording)
-                TextButton(onClick = { onPlanSection(0) }) {
-                    Text(stringResource(R.string.flight_detail_schedule_manage), fontSize = 12.sp)
-                }
                 Text(
                     stringResource(
                         when (active.tracking.phase) {
@@ -320,27 +317,6 @@ internal fun FlightDetailScreen(
         }
     }
     if (showIgnoredTimes) FlightIgnoredTimesDialog(state, onIgnoredTimes, { showIgnoredTimes = false })
-    if (confirmStart)
-        AlertDialog(
-            onDismissRequest = { confirmStart = false },
-            title = { Text(stringResource(R.string.flight_detail_start_real)) },
-            text = { Text(stringResource(R.string.flight_start_confirm)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmStart = false
-                        onStart()
-                    }
-                ) {
-                    Text(stringResource(R.string.flight_detail_start_real))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmStart = false }) {
-                    Text(stringResource(R.string.shared_string_cancel))
-                }
-            },
-        )
     if (confirmStop)
         AlertDialog(
             onDismissRequest = { confirmStop = false },

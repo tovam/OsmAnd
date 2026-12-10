@@ -1,5 +1,24 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
+    <string name="flight_create_tracking">Create a flight recording</string>
+    <string name="flight_create_tracking_hint">You can start GPS right away. Add cities and stopovers later, even after recording.</string>
+    <string name="flight_start_gps_now">Start GPS recording</string>
+    <string name="flight_plan_for_later">Plan a flight for later</string>
+    <string name="flight_gps_permission_needed">Allow precise location to start GPS recording.</string>
+    <string name="flight_gps_starting">Starting GPS…</string>
+    <string name="flight_gps_waiting_for_points">Waiting for the first GPS point…</string>
+    <string name="flight_gps_recording">GPS recording in progress</string>
+    <string name="flight_gps_not_recording">GPS recording unavailable</string>
+    <string name="flight_gps_saved_points">Saved GPS points: %1$d</string>
+    <string name="flight_gps_manual_stop_hint">Recording continues through stopovers. Stop it after your last flight.</string>
+    <string name="flight_add_stopover">Add a stopover</string>
+    <string name="flight_edit_itinerary">Edit itinerary</string>
+    <string name="flight_route_optional_hint">Stopovers go before the final destination. You can save the cities without locating them. Editing the itinerary does not change recorded GPS points.</string>
+    <string name="flight_route_city_located">Located on the map</string>
+    <string name="flight_route_city_not_located">Choose a city from the results or place it on the map.</string>
+    <string name="flight_route_place_city">Place on the map</string>
+    <string name="flight_route_make_waypoint">Change to an overflight waypoint</string>
+    <string name="flight_route_make_stopover">Change to a stopover</string>
     <string name="flight_relief_map_enable">Project the map onto downloaded relief</string>
     <string name="flight_relief_map_disable">Return to the flat map</string>
     <string name="flight_relief_map_waiting">Waiting for downloaded relief…</string>

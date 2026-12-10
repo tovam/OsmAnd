@@ -45,7 +45,8 @@ internal fun FlightPlanningScreen(
     onDetails: () -> Unit,
     initialSection: Int = 0,
     bottomNavigation: @Composable () -> Unit,
-    onStorage: () -> Unit = {},
+    onStorage: () -> Unit,
+    onAddStopover: () -> Unit,
 ) {
     val context = LocalContext.current
     val prep = state.plan.preparation ?: FlightPreparation()
@@ -62,7 +63,6 @@ internal fun FlightPlanningScreen(
     var advancedPrecision by remember { mutableStateOf(false) }
     var showTileFiles by remember { mutableStateOf(false) }
     val canSimulate = FlightOfflinePreparation.canSimulate(state.plan)
-    var confirmStart by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(0) }
     var source by remember { mutableStateOf(false) }
     var freeBytes by remember { mutableLongStateOf(0) }
@@ -159,6 +159,11 @@ internal fun FlightPlanningScreen(
             PlanAction(stringResource(R.string.flight_readiness_title), { readiness = true })
             PlanAction(stringResource(R.string.flight_detail_title), onDetails)
         }
+        Button(
+            onClick = onStart,
+            enabled = !state.activeRecording.running && !state.loadingTrip && !state.savingJourney,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        ) { Text(stringResource(R.string.flight_start_gps_now)) }
         Row(Modifier.fillMaxWidth()) {
             PlanAction(
                 stringResource(R.string.flight_plan_save),
@@ -196,13 +201,6 @@ internal fun FlightPlanningScreen(
                 modifier = Modifier.weight(1f).padding(4.dp),
             )
         }
-        if (!canSimulate)
-            Text(
-                stringResource(R.string.flight_test_route_required),
-                color = Color(0xFFFFBD39),
-                fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
         state.simulationError?.let { Text(it, color = Color(0xFFFFBD39), fontSize = 11.sp) }
         state.journeySaveError?.let { errorText ->
             TextButton(onClick = { showSaveError = !showSaveError }) {
@@ -279,6 +277,10 @@ internal fun FlightPlanningScreen(
             if (section == 0)
                 item {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                        FilledTonalButton(onClick = onAddStopover, enabled = state.plan.stops.size < 100,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.flight_add_stopover))
+                        }
                         state.plan.stops.forEachIndexed { i, stop ->
                             Row {
                                 OutlinedTextField(
@@ -367,10 +369,6 @@ internal fun FlightPlanningScreen(
                             }
                         }
                         PlanAction(stringResource(R.string.flight_plan_add_via), { addVia() })
-                        PlanAction(
-                            stringResource(R.string.flight_route_add_stopover),
-                            { addVia(FlightStopType.STOPOVER) },
-                        )
                         FlightDateField(
                             stringResource(R.string.flight_plan_departure),
                             prep.departureMillis,
@@ -822,33 +820,11 @@ internal fun FlightPlanningScreen(
                                         canSimulate,
                             )
                         }
-                        PlanAction(
-                            stringResource(R.string.flight_detail_start_real),
-                            { confirmStart = true },
-                            enabled = canSimulate && !state.activeRecording.running,
-                        )
                     }
                 }
         }
         bottomNavigation()
     }
-    if (confirmStart)
-        AlertDialog(
-            onDismissRequest = { confirmStart = false },
-            text = { Text(stringResource(R.string.flight_start_confirm)) },
-            confirmButton = {
-                PlanAction(
-                    stringResource(R.string.flight_mode_start_live),
-                    {
-                        confirmStart = false
-                        onStart()
-                    },
-                )
-            },
-            dismissButton = {
-                PlanAction(stringResource(R.string.shared_string_cancel), { confirmStart = false })
-            },
-        )
     if (mapEditor)
         Dialog(
             onDismissRequest = { mapEditor = false },
@@ -865,7 +841,7 @@ internal fun FlightPlanningScreen(
                     }
                     PlanAction(stringResource(R.string.flight_plan_add_via), { addVia() })
                     PlanAction(
-                        stringResource(R.string.flight_route_add_stopover),
+                        stringResource(R.string.flight_add_stopover),
                         { addVia(FlightStopType.STOPOVER) },
                     )
                     if (selected > 0 && selected < state.plan.stops.lastIndex)
