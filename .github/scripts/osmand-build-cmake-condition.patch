@@ -1,0 +1,6 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -181 +181 @@
+-if ((OR CMAKE_COMPILER_FAMILY STREQUAL "clang") AND
++if ((CMAKE_COMPILER_FAMILY STREQUAL "clang") AND
