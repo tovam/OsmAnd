@@ -199,20 +199,22 @@ jobs:
           java -cp "${RUNNER_TEMP}/flight-photo-tests" PhotoPlaneGeometryTest
 
       - name: Resolve patched core cache identity
-        # Keep the native cache separate from the inexpensive JVM checks below.
+        # Cache the native library and the matching Java wrapper as a pair.
         id: patched-core-identity
         run: |
           echo "core_sha=$(git -C core rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
           echo "build_sha=$(git -C build rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
-          ndk_path="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-unknown}}"
+          ndk_path="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-unknown}}}"
           echo "ndk_revision=$(basename "${ndk_path}")" >> "${GITHUB_OUTPUT}"
 
-      - name: Restore stripped patched OsmAnd core
+      - name: Restore patched OsmAnd core and Android wrapper
         id: patched-core-cache
         uses: actions/cache/restore@v5
         with:
-          path: binaries/android/clang-arm64-v8a/Debug/libOsmAndCoreWithJNI.so
-          key: patched-osmand-core-arm64-debug-stripped-v2-${{ runner.os }}-api35-${{ steps.patched-core-identity.outputs.ndk_revision }}-${{ steps.patched-core-identity.outputs.core_sha }}-${{ steps.patched-core-identity.outputs.build_sha }}-${{ hashFiles('android/.github/scripts/osmand-build-cmake-condition.patch', 'android/OsmAnd/patches/osmand-core/*.patch', 'android/OsmAnd/patches/osmand-core/*.h', 'android/OsmAnd/patches/osmand-core/*.cpp') }}
+          path: |
+            binaries/android/clang-arm64-v8a/Debug/libOsmAndCoreWithJNI.so
+            core/wrappers/android/build/outputs/aar/OsmAndCore_android-debug.aar
+          key: patched-osmand-core-arm64-debug-with-wrapper-v3-${{ runner.os }}-api35-${{ steps.patched-core-identity.outputs.ndk_revision }}-${{ steps.patched-core-identity.outputs.core_sha }}-${{ steps.patched-core-identity.outputs.build_sha }}-${{ hashFiles('android/.github/scripts/osmand-build-cmake-condition.patch', 'android/OsmAnd/patches/osmand-core/*.patch', 'android/OsmAnd/patches/osmand-core/*.h', 'android/OsmAnd/patches/osmand-core/*.cpp', 'android/gradle/wrapper/gradle-wrapper.properties') }}
 
       - name: Build and strip patched OsmAnd core for ARM64
         if: steps.patched-core-cache.outputs.cache-hit != 'true'
@@ -237,9 +239,30 @@ jobs:
           test "${size_after}" -gt 0
           echo "OsmAndCore ARM64: ${size_before} bytes before strip, ${size_after} bytes after strip" >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Validate patched OsmAnd core input
+      - name: Build matching OsmAnd core Android wrapper
+        if: steps.patched-core-cache.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          export ANDROID_NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}}"
+          # Reuse the ARM64 core built above instead of invoking the upstream all-ABI build.
+          bash android/gradlew --project-dir core/wrappers/android --no-daemon --max-workers=2 \
+            :bundleDebugAar -x buildOsmAndCore \
+            2>&1 | tee "${RUNNER_TEMP}/osmand-core-wrapper.log"
+
+      - name: Validate matched OsmAnd core inputs
         run: |
           test -s binaries/android/clang-arm64-v8a/Debug/libOsmAndCoreWithJNI.so
+          wrapper=core/wrappers/android/build/outputs/aar/OsmAndCore_android-debug.aar
+          test -s "${wrapper}"
+          unzip -p "${wrapper}" classes.jar > "${RUNNER_TEMP}/osmand-core-wrapper.jar"
+          api="$(javap -classpath "${RUNNER_TEMP}/osmand-core-wrapper.jar" net.osmand.core.jni.ElevationConfiguration)"
+          for method in setSlopeAlgorithm setHillshadeSunAngle setHillshadeSunAzimuth; do
+            grep -F "${method}(" <<< "${api}"
+          done
+          entries="$(unzip -Z1 "${wrapper}")"
+          for library in libQt5Core.so libQt5Network.so libQt5Sql.so; do
+            grep -Fx "jni/arm64-v8a/${library}" <<< "${entries}"
+          done
           ndk_path="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}}"
           "${ndk_path}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" --dynamic --defined-only \
             binaries/android/clang-arm64-v8a/Debug/libOsmAndCoreWithJNI.so \
@@ -248,13 +271,15 @@ jobs:
             binaries/android/clang-arm64-v8a/Debug/libOsmAndCoreWithJNI.so \
             | grep 'Java_net_osmand_core_jni_FlightVectorLineBridge_setFlightProjection'
 
-      - name: Save verified native core before Android compilation
-        # A later Kotlin/test failure must not discard a successfully built native library.
+      - name: Save matched core inputs before app compilation
+        # Preserve these inputs even if app compilation or a later test fails.
         if: steps.patched-core-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v5
         with:
-          path: binaries/android/clang-arm64-v8a/Debug/libOsmAndCoreWithJNI.so
+          path: |
+            binaries/android/clang-arm64-v8a/Debug/libOsmAndCoreWithJNI.so
+            core/wrappers/android/build/outputs/aar/OsmAndCore_android-debug.aar
           key: ${{ steps.patched-core-cache.outputs.cache-primary-key }}
 
       - name: Publish OsmAnd core failure details

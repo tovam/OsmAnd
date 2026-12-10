@@ -312,7 +312,10 @@ afterEvaluate {
 	def usePatchedOsmAndCoreNative = project.findProperty("usePatchedOsmAndCoreNative")?.toString()?.toBoolean() ?: false
 
 	def requestedTasks = gradle.startParameter.taskNames.join(",").toLowerCase()
-	def useLocalOsmAndCore = requestedTasks.contains("opengldebug") && localAarFile.exists()
+	if (usePatchedOsmAndCoreNative && !localAarFile.isFile()) {
+		throw new GradleException("Matching OsmAndCore Android wrapper is missing: ${localAarFile}")
+	}
+	def useLocalOsmAndCore = usePatchedOsmAndCoreNative || (requestedTasks.contains("opengldebug") && localAarFile.isFile())
 
 	if (useLocalOsmAndCore) {
 		println "Using local OsmAndCore AAR (${localAarFile})"
@@ -320,12 +323,8 @@ afterEvaluate {
 		dependencies.add("opengldebugImplementation", files(localAarFile))
 	} else {
 		println "Using remote OsmAndCore Java wrapper (${remoteAarSnapshot})"
-		if (usePatchedOsmAndCoreNative) {
-			println "Using patched OsmAndCore native library from OsmAnd/libs"
-		} else {
-			dependencies.add("openglImplementation", "net.osmand:OsmAndCore_androidNativeRelease:${remoteAarSnapshot}@aar")
-			dependencies.add("opengldebugImplementation", "net.osmand:OsmAndCore_androidNativeDebug:${remoteAarSnapshot}@aar")
-		}
+		dependencies.add("openglImplementation", "net.osmand:OsmAndCore_androidNativeRelease:${remoteAarSnapshot}@aar")
+		dependencies.add("opengldebugImplementation", "net.osmand:OsmAndCore_androidNativeDebug:${remoteAarSnapshot}@aar")
 		dependencies.add("openglImplementation", "net.osmand:OsmAndCore_android:${remoteAarSnapshot}@aar")
 		dependencies.add("opengldebugImplementation", "net.osmand:OsmAndCore_android:${remoteAarSnapshot}@aar")
 	}
