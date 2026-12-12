@@ -19,6 +19,30 @@ class FlightTilePresentationTest {
     private fun state() = FlightUiState(offlineQuote = quote, offlineCoverage = missing)
 
     @Test
+    fun progressShowsVerificationRatherThanFullHeaderCoverageAndExcludesFailures() {
+        val active = state().copy(
+            offlineCoverage = FlightOfflineCoverage(3, 5, inspected = 8, terrainStored = 3, satelliteStored = 5),
+            offlinePreloadStatus = FlightTerrainStatus(
+                phase = FlightTerrainPhase.DOWNLOADING, requestedTiles = 3, requestedSatelliteTiles = 5,
+                availableTiles = 2, satelliteTiles = 1, failedTiles = 1,
+            ),
+        )
+        assertEquals(FlightTileProgressValue(FlightTileProgressKind.VERIFICATION, 3, 8), flightTileProgress(active))
+        val paused = active.copy(offlinePreloadStatus = active.offlinePreloadStatus.copy(phase = FlightTerrainPhase.PAUSED))
+        assertEquals(FlightTileReadiness.PAUSED, flightTileReadiness(paused))
+        assertEquals(FlightTileProgressValue(FlightTileProgressKind.STORED, 8, 8), flightTileProgress(paused))
+        assertNull(flightTileProgress(active.copy(offlinePreloadStatus = FlightTerrainStatus(phase = FlightTerrainPhase.PLANNING))))
+    }
+
+    @Test
+    fun inventoryProgressCountsInspectedGapsWithoutShowingThemAsStored() {
+        val scanning = state().copy(offlineCoverage = FlightOfflineCoverage(2, 4, inspected = 3, satelliteStored = 1),
+            offlineCoverageRefreshing = true)
+        assertEquals(FlightTileProgressValue(FlightTileProgressKind.INVENTORY, 3, 6), flightTileProgress(scanning))
+        assertNull(flightTileProgress(state().copy(offlineCoverageRefreshing = true)))
+    }
+
+    @Test
     fun etaUsesBytesAndIsUnknownWhenTransferIsStoppedOrHasNoMeasuredRate() {
         val active = FlightTerrainStatus(phase = FlightTerrainPhase.DOWNLOADING, bytesPerSecond = 300)
         assertEquals(4L, flightDownloadEtaSeconds(active, 1000L))
@@ -95,9 +119,16 @@ class FlightTilePresentationTest {
                         requestedSatelliteTiles = 1,
                         satelliteTiles = 1,
                         offlineFilesVerified = true,
+                        verifiedManifestId = quote.manifestId,
                     )
             )
         assertEquals(FlightTileReadiness.VERIFIED, flightTileReadiness(verified))
+        val differentRoute = FlightOfflineQuote(
+            listOf(FlightOfflineRequest(TerrainTileId(8, 21, 40), true, 0)), quote.route, emptyList())
+        assertEquals(FlightTileReadiness.PRESENT, flightTileReadiness(verified.copy(offlineQuote = differentRoute)))
+        val all = quote.requests + differentRoute.requests
+        assertEquals(FlightOfflineQuote(all, quote.route, emptyList()).manifestId,
+            FlightOfflineQuote(all.reversed(), quote.route, emptyList()).manifestId)
         assertEquals(
             FlightTileReadiness.PRESENT,
             flightTileReadiness(

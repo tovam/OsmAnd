@@ -30,6 +30,8 @@ public final class PhotoDehazeTest {
         check(PhotoDehaze.transmission(.12f, 1000, 1, 1) >= .2199, "bounded noise gain");
         float[] noDepth = new float[64*48]; Arrays.fill(noDepth, Float.NaN);
         check(Arrays.equals(corrected, PhotoDehaze.render(pixels,64,48,analysis,noDepth,.8f)), "no geometry fallback");
+        check(Arrays.equals(corrected, PhotoDehaze.render(pixels,64,48,analysis,new float[1],.8f)), "mismatched depth fallback");
+        checkStrips(analysis);
         System.out.println("PASS optical-depth weighting, analytic inverse, fallback and gain limit");
 
         for (int w : new int[]{1, 2, 8, 31}) for (int h : new int[]{1, 2, 9, 32}) {
@@ -41,7 +43,10 @@ public final class PhotoDehazeTest {
                 check(error(flat,out)<2, "uniform image should not invent detail");
             }
         }
-        check(Float.isNaN(PhotoDehaze.sample(new float[]{10,Float.NaN,20,30},2,2,.5,.5,true)), "do not blur terrain into sky");
+        float[] boundary = {10, Float.NaN, 20, 30};
+        check(Float.isNaN(PhotoDehaze.sample(boundary,2,2,.5,.5,true)), "do not blur terrain into sky");
+        check(PhotoDehaze.sample(boundary,2,2,0,0,true) == 10, "known sample beside sky");
+        check(PhotoDehaze.sample(boundary,2,2,0,.5,true) == 15, "known column beside sky");
         boolean cancelled = false;
         Thread.currentThread().interrupt();
         try { PhotoDehaze.render(pixels,64,48,analysis,null,.5f); }
@@ -49,6 +54,25 @@ public final class PhotoDehazeTest {
         finally { Thread.interrupted(); }
         check(cancelled,"worker cancellation");
         System.out.println("PASS 48 tiny/uniform images, masked interpolation and cancellation");
+    }
+
+    private static void checkStrips(PhotoDehaze.Analysis analysis) {
+        int width = 131, height = 99, stripHeight = 32;
+        int[] source = scene(width, height, true);
+        float[] depth = new float[analysis.width * analysis.height];
+        for (int i = 0; i < depth.length; i++) depth[i] = i % 23 == 0 ? Float.NaN : 5 + i % 60;
+        int[] expected = PhotoDehaze.render(source, width, height, analysis, depth, .8f);
+        check(!Arrays.equals(expected, PhotoDehaze.render(source, width, height, analysis, null, .8f)), "active depth prior");
+        PhotoDehaze.Renderer renderer = new PhotoDehaze.Renderer(analysis, depth, .8f);
+        int[] scratch = new int[stripHeight * width];
+        for (int y = 0; y < height; y += stripHeight) {
+            int rows = Math.min(stripHeight, height - y);
+            System.arraycopy(source, y * width, scratch, 0, rows * width);
+            renderer.renderRows(scratch, width, height, y, rows);
+            for (int i = 0; i < rows * width; i++)
+                check(expected[y * width + i] == scratch[i], "strip must match full image");
+        }
+        System.out.println("PASS masked depth strips including partial last strip");
     }
     private static int[] scene(int w, int h, boolean hazy) {
         int[] data = new int[w*h];

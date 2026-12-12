@@ -64,6 +64,16 @@ Après un appel d'outil accepté, réponds seulement OK."""
 
     @JvmStatic
     fun parse(context: Context, userText: String, callback: Callback) {
+        val appContext = context.applicationContext
+        executor.execute { prepareSearch(appContext, userText, callback) }
+    }
+
+    private fun prepareSearch(appContext: Context, userText: String, callback: Callback) {
+        val manager = FunctionGemmaModelManager.get(appContext)
+        if (!manager.isEnabled) {
+            mainHandler.post { callback.onError(ErrorCode.DISABLED, "La recherche intelligente est désactivée") }
+            return
+        }
         val text = userText.trim()
         val directLocation = SmartSearchPreprocessor.directLocationQuery(text)
         if (directLocation != null) {
@@ -71,19 +81,13 @@ Après un appel d'outil accepté, réponds seulement OK."""
             return
         }
 
-        val appContext = context.applicationContext
-        val manager = FunctionGemmaModelManager.get(appContext)
-        if (!manager.isEnabled) {
-            mainHandler.post { callback.onError(ErrorCode.DISABLED, "La recherche intelligente est désactivée") }
-            return
-        }
         if (!manager.isInstalled) {
             mainHandler.post {
                 callback.onError(ErrorCode.MODEL_NOT_INSTALLED, "Le modèle FunctionGemma n’est pas installé")
             }
             return
         }
-        executor.execute { parseOnCpu(appContext, manager.modelFile, text, callback) }
+        parseOnCpu(appContext, manager.modelFile, text, callback)
     }
 
     @OptIn(ExperimentalApi::class)

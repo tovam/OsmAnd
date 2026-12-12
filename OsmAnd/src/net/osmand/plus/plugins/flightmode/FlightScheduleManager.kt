@@ -54,6 +54,16 @@ internal object FlightScheduleManager {
             .takeIf { it > 0 }
     }
 
+    /** Check the clock and the end of the same stored schedule, even after a delayed broadcast. */
+    fun isDue(context: Context, id: String, nowMillis: Long): Boolean {
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(id, null)
+            ?: return false
+        val json = JSONObject(stored)
+        val plan = FlightPreparation.fromJson(json) ?: return false
+        return plan.hasRemainingFlight(nowMillis) &&
+            flightScheduleIsDue(json.optLong("scheduledStart", plan.startMillis), nowMillis)
+    }
+
     fun permissionStatuses(context: Context): List<PermissionStatus> {
         fun granted(permission: String) =
             ContextCompat.checkSelfPermission(context, permission) ==
@@ -128,12 +138,13 @@ internal object FlightScheduleManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+    @Synchronized
     fun arm(context: Context, journey: FlightJourney): Long {
+        check(!journey.simulation && journey.trip.recording().samples.isEmpty()) {
+            context.getString(R.string.flight_plan_repeat_completed)
+        }
         val p = requireNotNull(journey.plan.preparation)
-        require(
-            p.validSchedule() &&
-                p.scheduledFlights().last().arrivalMillis > System.currentTimeMillis()
-        ) {
+        require(p.hasRemainingFlight(System.currentTimeMillis())) {
             context.getString(R.string.flight_plan_dates_invalid)
         }
         require(
@@ -151,6 +162,7 @@ internal object FlightScheduleManager {
         }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val at = p.startMillis.coerceAtLeast(System.currentTimeMillis() + 1000)
+        require(p.hasRemainingFlight(at)) { context.getString(R.string.flight_plan_dates_invalid) }
         (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).setExactAndAllowWhileIdle(
             AlarmManager.RTC_WAKEUP,
             at,
@@ -160,6 +172,7 @@ internal object FlightScheduleManager {
         return at
     }
 
+    @Synchronized
     fun cancel(context: Context, id: String) {
         (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(
             alarmIntent(context, id)
@@ -167,27 +180,32 @@ internal object FlightScheduleManager {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(id).apply()
     }
 
+    @Synchronized
     fun restore(context: Context) {
-        if (missingPermissions(context).isNotEmpty()) return
+        val allowed = missingPermissions(context).isEmpty()
         val now = System.currentTimeMillis()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all.forEach { (id, value) ->
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.all.forEach { (id, value) ->
             runCatching {
-                val p =
-                    FlightPreparation.fromJson(JSONObject(value as String)) ?: return@runCatching
+                val json = JSONObject(value as String)
+                val p = FlightPreparation.fromJson(json) ?: return@runCatching
+                val at = p.restoredAlarmTime(now)
                 val phase = FlightRecordingStore(context, id).readState().phase
                 if (
-                    p.arrivalMillis + 24 * 3_600_000L < now ||
+                    at == null ||
                         phase == FlightTrackingPhase.LANDED ||
                         phase == FlightTrackingPhase.STOPPED
-                )
+                ) {
                     cancel(context, id)
-                else
+                } else if (allowed) {
                     (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
                         .setExactAndAllowWhileIdle(
                             AlarmManager.RTC_WAKEUP,
-                            p.startMillis.coerceAtLeast(now + 60_000),
+                            at,
                             alarmIntent(context, id),
                         )
+                    prefs.edit().putString(id, json.put("scheduledStart", at).toString()).apply()
+                }
             }
         }
     }
@@ -199,7 +217,7 @@ class FlightScheduleReceiver : BroadcastReceiver() {
             val id = intent.getStringExtra("journey") ?: return
             try {
                 // AlarmManager.cancel cannot recall a broadcast already dispatched to this process.
-                if (!flightScheduleIsDue(FlightScheduleManager.scheduledStart(context, id), System.currentTimeMillis())) return
+                if (!FlightScheduleManager.isDue(context, id, System.currentTimeMillis())) return
                 FlightRecordingService.start(context, id)
             } catch (e: Exception) {
                 context

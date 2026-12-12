@@ -4,8 +4,74 @@ import kotlinx.coroutines.*
 import net.osmand.plus.plugins.flightmode.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class FlightConcurrentTransfersTest {
+    @Test
+    fun permanentTileFailuresReleaseQueueButEvenASingleTransportFailureRetries() {
+        val retry = FlightDownloadRetry()
+        retry.failed(FlightTileHttpFailure(404, "Synthetic"))
+        retry.failed(java.io.IOException("Unreadable image"))
+        assertFalse(retry.shouldRetry(null))
+        assertTrue(retry.shouldRetry(FlightTransferBlockReason.SERVER_BUSY))
+        retry.failed(java.net.SocketTimeoutException("Synthetic"))
+        assertTrue(retry.shouldRetry(null))
+        assertFalse(retry.shouldRetry(FlightTransferBlockReason.LOW_STORAGE))
+        assertFalse(retry.shouldRetry(FlightTransferBlockReason.OFFLINE))
+    }
+
+    @Test
+    fun sourceRepairExcludesOtherWritersButNotUnrelatedTilesAndSupportsCancellation() {
+        val competing = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val unrelated = CountDownLatch(1)
+        val cancelled = Thread {
+            try {
+                competing.countDown()
+                FlightTileStorageGate.asset("synthetic/source") { entered.countDown() }
+            } catch (_: InterruptedException) {
+                interrupted.countDown()
+            }
+        }
+        val other = Thread {
+            FlightTileStorageGate.asset("synthetic/other") { unrelated.countDown() }
+        }
+        val writer = Thread {
+            FlightTileStorageGate.asset("synthetic/source") { entered.countDown() }
+        }
+        FlightTileStorageGate.asset("synthetic/source") {
+            FlightTileStorageGate.asset("synthetic/source") {
+                cancelled.start()
+                other.start()
+                assertTrue(competing.await(2, TimeUnit.SECONDS))
+                assertTrue(unrelated.await(2, TimeUnit.SECONDS))
+                cancelled.interrupt()
+                assertTrue(interrupted.await(2, TimeUnit.SECONDS))
+                writer.start()
+            }
+            assertFalse(entered.await(50, TimeUnit.MILLISECONDS))
+        }
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun blockedPassUpdatesOnlyTheClaimedPrefixEvenWhenCompletionsArriveOutOfOrder() = runBlocking {
+        val requests = (0..30).map { FlightOfflineRequest(TerrainTileId(8, it, 1), it % 2 == 0, 0) }
+        val first = CompletableDeferred<Unit>()
+        val completed = mutableListOf<FlightOfflineRequest>()
+        flightConcurrentTransfers(requests, 3,
+            transfer = { if (it == requests.first()) first.await() else yield(); it },
+            completed = { request, _ -> completed.add(request); first.complete(Unit) },
+            shouldContinue = { completed.isEmpty() })
+        assertNotEquals(requests.first(), completed.first())
+        assertTrue(completed.size < requests.size)
+        val inspected = flightInspectedAssets(requests, completed.size)
+        assertEquals(completed.filter { it.satellite }.map { it.tile }.toSet(), inspected.standardSatelliteTiles.toSet())
+        assertEquals(completed.filterNot { it.satellite }.map { it.tile }.toSet(), inspected.terrainTiles.toSet())
+    }
+
     @Test
     fun cleanupProtectsRetainedSourcesTheirDescendantsAndPhotoRegions() {
         val reference = FlightOfflineTileKey(TerrainTileId(8, 80, 90), true)

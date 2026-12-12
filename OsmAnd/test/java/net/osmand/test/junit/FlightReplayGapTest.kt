@@ -94,6 +94,34 @@ class FlightReplayGapTest {
 	}
 
 	@Test
+	fun seekingToAnExactFixAfterAGapKeepsMeasuredSensorsDespiteFloatRounding() {
+		val trip = trip(listOf(0L, 1_000L, 7_000L, 8_000L, 10_000L).mapIndexed { index, elapsed ->
+			sample(index, 1_000L + elapsed, 48.0, 2.0 + index * 0.01)
+		})
+		val engine = FlightReplayEngine(trip)
+		val fix = trip.samples[2]
+		val exact = engine.snapshotAt(trip.progressFor(fix))
+		assertSame(fix, exact.sample)
+		assertFalse(exact.dataGap)
+		assertFalse(exact.interpolated)
+		assertTrue(engine.snapshotAt(progressAt(trip, fix.timestampMillis - 1)).dataGap)
+	}
+
+	@Test
+	fun untimedExactSeekDoesNotInterpolateDueToFractionRounding() {
+		val trip = trip((0..13).map { sample(it, 0L, 48.0, 2.0 + it * 0.01) }, hasTimestamps = false)
+		val engine = FlightReplayEngine(trip)
+		for (fix in trip.samples) assertSame(fix, engine.snapshotAt(trip.progressFor(fix)).sample)
+	}
+
+	@Test
+	fun replayEndsAtLastFixEvenWhenTheTimestampIsRepeated() {
+		val last = sample(2, 2_000L, 48.1, 2.1)
+		val trip = trip(listOf(sample(0, 1_000L, 48.0, 2.0), sample(1, 2_000L, 48.1, 2.0), last))
+		assertSame(last, FlightReplayEngine(trip).snapshotAt(1f).sample)
+	}
+
+	@Test
 	fun onlyGapSnapshotsClearUnobservedGpsAndSensorFieldsAndRecordedSamplesStayUntouched() {
 		val before = sample(0, 1_000L, 48.0, 2.0)
 			.copy(horizontalAccuracyMeters = 7f, hdop = 0.8f, satellitesUsed = 9,

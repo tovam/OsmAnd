@@ -180,7 +180,10 @@ internal fun FlightCameraControls(
         }
     }
     if (tab == 0 && manual && isoRange != null && timeRange != null) {
-        Row(Modifier.height(40.dp).padding(horizontal = 8.dp)) {
+        Row(
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 "ISO $iso",
                 color = Color.White,
@@ -206,7 +209,10 @@ internal fun FlightCameraControls(
                         .toDouble()
                 )
                 .toFloat()
-        Row(Modifier.height(40.dp).padding(horizontal = 8.dp)) {
+        Row(
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 if (exposureNs < 100_000_000) "1/${(1e9/exposureNs).roundToInt()} s"
                 else "%.2f s".format(exposureNs / 1e9),
@@ -256,7 +262,10 @@ internal fun FlightCameraControls(
             }
     }
     if (tab == 1 && infinity && focusMax > 0f)
-        Row(Modifier.height(40.dp).padding(horizontal = 8.dp)) {
+        Row(
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 if (focus < 0.01f) "∞" else "%.2f m".format(1 / focus),
                 color = Color.White,

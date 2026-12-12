@@ -1,13 +1,18 @@
 package net.osmand.plus.plugins.flightmode
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,10 +89,6 @@ internal fun FlightRouteEditor(
             emptyList()
         }
     }
-    LaunchedEffect(selected, stops.size, showMap) {
-        if (!showMap) listState.animateScrollToItem(selected)
-    }
-
     fun select(index: Int) {
         selected = index
         query = ""
@@ -108,23 +109,32 @@ internal fun FlightRouteEditor(
     }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        LaunchedEffect(selected, stops.size, showMap, typing) {
+            // Index zero is the instructions and Add button, not the departure input.
+            if (!showMap) listState.animateScrollToItem(if (selected == 0 && !typing) 0 else selected + 1)
+        }
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(12.dp)) {
-                Text(stringResource(R.string.flight_edit_itinerary), style = MaterialTheme.typography.titleLarge)
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 12.dp)) {
                 if (showMap) {
-                    Text(stringResource(R.string.flight_route_edit_hint))
+                    Text(stringResource(R.string.flight_route_edit_hint), modifier = Modifier
+                        .heightIn(max = dimensionResource(R.dimen.ui_touch_target) * 2)
+                        .verticalScroll(rememberScrollState()))
                     FlightPlanMap(plan.copy(stops = stops), selected, emptyList(), true, Modifier.weight(1f),
                         { lat, lon -> replace(selected, stops[selected].copy(latitude = lat, longitude = lon)) }, {})
                     Button(onClick = { showMap = false }, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.shared_string_done))
                     }
                 } else {
-                    Text(stringResource(R.string.flight_route_optional_hint), style = MaterialTheme.typography.bodySmall)
-                    FilledTonalButton(onClick = { add(FlightStopType.STOPOVER) }, enabled = stops.size < 100,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.flight_add_stopover))
-                    }
-                    LazyColumn(Modifier.weight(1f), state = listState) {
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
+                        item {
+                            Text(stringResource(R.string.flight_edit_itinerary), style = MaterialTheme.typography.titleLarge)
+                            Text(stringResource(R.string.flight_route_optional_hint), style = MaterialTheme.typography.bodySmall)
+                            FilledTonalButton(onClick = { add(FlightStopType.STOPOVER) }, enabled = stops.size < 100,
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.flight_add_stopover))
+                            }
+                        }
                         itemsIndexed(stops) { index, stop ->
                             val label = when (index) {
                                 0 -> stringResource(R.string.flight_plan_departure)
@@ -170,7 +180,7 @@ internal fun FlightRouteEditor(
                                     Text(stringResource(R.string.flight_route_place_city))
                                 }
                                 if (index in 1 until stops.lastIndex) {
-                                    Row {
+                                    Row(Modifier.horizontalScroll(rememberScrollState())) {
                                         TextButton(onClick = { move(index, index - 1) }, enabled = index > 1) {
                                             Text(stringResource(R.string.shared_string_move_up))
                                         }
@@ -199,8 +209,11 @@ internal fun FlightRouteEditor(
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = onClose) { Text(stringResource(R.string.shared_string_cancel)) }
-                        Button(onClick = { onSave(stops) }, enabled = stops != initialStops && validEditableFlightStops(stops)) {
+                        TextButton(onClick = onClose, modifier = Modifier.weight(1f, fill = false)) {
+                            Text(stringResource(R.string.shared_string_cancel))
+                        }
+                        Button(onClick = { onSave(stops) }, enabled = stops != initialStops && validEditableFlightStops(stops),
+                            modifier = Modifier.weight(1f, fill = false)) {
                             Text(stringResource(R.string.shared_string_save))
                         }
                     }

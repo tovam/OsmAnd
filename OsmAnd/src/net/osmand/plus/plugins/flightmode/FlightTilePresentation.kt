@@ -14,6 +14,26 @@ internal enum class FlightTileReadiness {
     ERROR,
 }
 
+internal enum class FlightTileProgressKind { INVENTORY, VERIFICATION, STORED }
+
+internal data class FlightTileProgressValue(val kind: FlightTileProgressKind, val count: Int, val total: Int)
+
+/** Local headers may already be 100% present when Verify / repair has barely started. */
+internal fun flightTileProgress(state: FlightUiState): FlightTileProgressValue? {
+    val status = state.offlinePreloadStatus
+    val total = status.requestedTiles + status.requestedSatelliteTiles
+    if (status.phase == FlightTerrainPhase.DOWNLOADING || status.phase == FlightTerrainPhase.PLANNING) {
+        if (total <= 0) return null
+        return FlightTileProgressValue(FlightTileProgressKind.VERIFICATION,
+            (status.availableTiles + status.satelliteTiles).coerceIn(0, total), total)
+    }
+    val coverage = state.offlineCoverage?.takeIf { it.total > 0 } ?: return null
+    if (!coverage.inventoried)
+        return FlightTileProgressValue(FlightTileProgressKind.INVENTORY, coverage.inspected, coverage.total)
+    if (state.offlineCoverageRefreshing) return null
+    return FlightTileProgressValue(FlightTileProgressKind.STORED, coverage.stored, coverage.total)
+}
+
 /** Unknown inventory is never presented as zero missing files or verified offline coverage. */
 internal fun flightTileReadiness(state: FlightUiState): FlightTileReadiness {
     val status = state.offlinePreloadStatus
@@ -26,15 +46,15 @@ internal fun flightTileReadiness(state: FlightUiState): FlightTileReadiness {
     if (state.offlineQuote?.requests?.isEmpty() == true) return FlightTileReadiness.EMPTY
     if (coverage == null || !coverage.inventoried || state.offlineCoverageRefreshing)
         return FlightTileReadiness.CHECKING
+    if (status.phase == FlightTerrainPhase.PAUSED) return FlightTileReadiness.PAUSED
     if (
         status.phase == FlightTerrainPhase.ERROR ||
             status.failedTiles + status.satelliteFailedTiles > 0
     )
         return FlightTileReadiness.ERROR
-    if (status.phase == FlightTerrainPhase.PAUSED) return FlightTileReadiness.PAUSED
     if (coverage.total == 0) return FlightTileReadiness.EMPTY
     if (coverage.missing > 0) return FlightTileReadiness.MISSING
-    return if (coverage.verifiedBy(status)) FlightTileReadiness.VERIFIED
+    return if (coverage.verifiedBy(status) && state.offlineQuote?.manifestId == status.verifiedManifestId) FlightTileReadiness.VERIFIED
     else FlightTileReadiness.PRESENT
 }
 

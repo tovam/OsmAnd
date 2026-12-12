@@ -14,11 +14,27 @@ internal object FlightLiveTimeline {
     ): FlightTrip {
         val measured =
             recorded?.samples.orEmpty().filter { it.timestampMillis < fix.timestampMillis } + fix
+        val future = futureSamples(plan, fix, completedFlights, measured.size, sampleDwells = true)
+        // Keep the measured prefix intact; only display samples may receive derived bearings.
+        return recordedFlightTrip(recorded?.name ?: "", measured + FlightTrackMath.fillMissingBearings(future))
+    }
+
+    /** Dashes need only stop boundaries and moving geometry, not bearing searches or trip stats. */
+    fun mapDashes(plan: FlightPlan, fix: FlightSample, completedFlights: Int): List<List<FlightSample>> =
+        flightRouteDashes(listOf(fix) + futureSamples(plan, fix, completedFlights, 1, sampleDwells = false))
+
+    private fun futureSamples(
+        plan: FlightPlan,
+        fix: FlightSample,
+        completedFlights: Int?,
+        firstIndex: Int,
+        sampleDwells: Boolean,
+    ): List<FlightSample> {
         val remaining = FlightRouteHypothesis.remainingStops(plan, fix).dropWhile { target ->
             target.index != plan.stops.lastIndex && FlightTerrainTilePlanner.distanceKm(fix.latitude, fix.longitude,
                 requireNotNull(target.stop.latitude), requireNotNull(target.stop.longitude)) < .2
         }
-        if (remaining.isEmpty()) return recordedFlightTrip(recorded?.name ?: "", measured)
+        if (remaining.isEmpty()) return emptyList()
         val targets =
             remaining.map { target ->
                 target to
@@ -31,67 +47,49 @@ internal object FlightLiveTimeline {
                 FlightTerrainTilePlanner.distanceKm(from.first, from.second, to.first, to.second)
             }
         val km = distances.sum()
-        if (km < 0.2) return recordedFlightTrip(recorded?.name ?: "", measured)
+        if (km < 0.2) return emptyList()
         val speed = max(200.0, (fix.speedMetersPerSecond ?: 208f).toDouble() * 3.6)
         val plannedStopovers = stopoverCount(plan, remaining)
         val remainingBlocks = plannedStopovers.toInt() + 1
         val schedule = plan.preparation?.takeIf { it.validSchedule() }?.scheduledFlights()
-        val scheduleIndex =
-            completedFlights
-                ?: schedule
-                    ?.indexOfFirst { it.arrivalMillis > fix.timestampMillis }
-                    ?.coerceAtLeast(0)
-                ?: 0
-        val scheduledBlocks =
-            schedule?.drop(scheduleIndex)?.take(remainingBlocks)?.takeIf {
-                it.size == remainingBlocks
-            }
+        val scheduledBlocks = schedule?.let { flights ->
+            val index = completedFlights ?: flights.indexOfFirst { it.arrivalMillis > fix.timestampMillis }
+            if (index < 0) null else flights.drop(index).take(remainingBlocks).takeIf { it.size == remainingBlocks }
+        }
         val scheduledArrival =
             scheduledBlocks?.lastOrNull()?.arrivalMillis ?: plan.preparation?.arrivalMillis ?: 0L
         val totalDuration =
             scheduledArrival.minus(fix.timestampMillis).takeIf { it > 60_000L }
                 ?: (km / speed * 3_600_000).toLong().coerceAtLeast(60_000L) +
-                    stopoverCount(plan, remaining) * STOPOVER_MILLIS
-        val scheduledDwells =
-            scheduledBlocks?.zipWithNext { a, b ->
-                (b.departureMillis - a.arrivalMillis).coerceAtLeast(0L)
-            }
-        val dwellDurations =
-            if (scheduledDwells?.size == plannedStopovers.toInt()) scheduledDwells
-            else List(plannedStopovers.toInt()) { STOPOVER_MILLIS }
-        val requestedDwell = dwellDurations.sum()
+                    plannedStopovers * STOPOVER_MILLIS
+        val requestedDwell = scheduledBlocks?.zipWithNext { a, b -> b.departureMillis - a.arrivalMillis }?.sum()
+            ?: plannedStopovers * STOPOVER_MILLIS
         val dwellMillis = requestedDwell.coerceAtMost((totalDuration - 60_000L).coerceAtLeast(0L))
-        val dwellScale = if (requestedDwell > 0) dwellMillis.toDouble() / requestedDwell else 0.0
+        val defaultDwell = dwellMillis / plannedStopovers.coerceAtLeast(1L)
         val flightDuration = (totalDuration - dwellMillis).coerceAtLeast(60_000L)
         val altitude = fix.altitudeMeters ?: 0.0
         var timestamp = fix.timestampMillis
-        var sampleIndex = measured.size
         val future = mutableListOf<FlightSample>()
+        fun waitUntil(departure: Long, point: Pair<Double, Double>, height: Double) {
+            if (departure <= timestamp) return
+            val duration = departure - timestamp
+            val count = if (sampleDwells) sampleCount(duration) else 1
+            for (step in 1..count) {
+                val time = timestamp + elapsedAtStep(duration, step, count)
+                future += futureSample(firstIndex + future.size, fix.legIndex, time, point, height, 0f)
+            }
+            timestamp = departure
+        }
         val firstDeparture = scheduledBlocks?.firstOrNull()?.departureMillis
         if (
             firstDeparture != null &&
                 firstDeparture > timestamp &&
                 (fix.speedMetersPerSecond ?: 0f) * 3.6 <= 3
         ) {
-            val count =
-                kotlin.math.ceil((firstDeparture - timestamp) / 30_000.0).toInt().coerceIn(1, 2000)
-            val beginning = timestamp
-            for (step in 1..count) {
-                future +=
-                    futureSample(
-                        sampleIndex++,
-                        fix.legIndex,
-                        beginning + (firstDeparture - beginning) * step / count,
-                        fix.latitude to fix.longitude,
-                        altitude,
-                        0f,
-                    )
-            }
-            timestamp = firstDeparture
+            waitUntil(firstDeparture, fix.latitude to fix.longitude, altitude)
         }
         var blockStart = 0
         var blockIndex = 0
-        var dwellIndex = 0
         while (blockStart < targets.size) {
             val landingTarget =
                 (blockStart until targets.size).firstOrNull { targetIndex ->
@@ -100,64 +98,52 @@ internal object FlightLiveTimeline {
                 } ?: targets.lastIndex
             val blockDistances = distances.subList(blockStart, landingTarget + 1)
             val blockDistance = blockDistances.sum().coerceAtLeast(0.001)
-            val scheduledBlock = scheduledBlocks?.getOrNull(blockIndex)
-            val blockDuration =
-                scheduledBlock
-                    ?.let {
-                        if (blockIndex == 0) it.arrivalMillis - timestamp
-                        else it.arrivalMillis - it.departureMillis
-                    }
-                    ?.takeIf { it > 60_000L }
+            val blockStartTime = timestamp
+            val blockDuration = scheduledBlocks?.getOrNull(blockIndex)?.arrivalMillis
+                ?.minus(blockStartTime)?.takeIf { it > 0L }
             val blockInitialAltitude = if (blockStart == 0) altitude else 0.0
             val cruise = max(blockInitialAltitude, min(12_000.0, max(2000.0, blockDistance * 25.0)))
+            var before = 0.0
             for (targetIndex in blockStart..landingTarget) {
                 val segmentDistance = distances[targetIndex]
-                val segmentDuration =
-                    (if (blockDuration != null) blockDuration * segmentDistance / blockDistance
-                        else flightDuration * segmentDistance / km)
-                        .toLong()
-                        .coerceAtLeast(1L)
-                val count = ceil(segmentDuration / 30_000.0).toInt().coerceIn(1, 2000)
+                // Anchor each boundary to the block clock. Truncating every 30 s increment
+                // separately drifts away from scheduled arrivals and subsequent departures.
+                val segmentStart = timestamp
+                val segmentDuration = if (blockDuration != null) {
+                    val end = if (targetIndex == landingTarget) blockDuration
+                        else (blockDuration * (before + segmentDistance) / blockDistance).toLong()
+                    blockStartTime + end - segmentStart
+                } else (flightDuration * segmentDistance / km).toLong()
+                val duration = segmentDuration.coerceAtLeast(1L)
+                val count = sampleCount(duration)
                 val from =
                     if (targetIndex == 0) fix.latitude to fix.longitude
                     else targets[targetIndex - 1].second
                 val to = targets[targetIndex].second
-                val before = distances.subList(blockStart, targetIndex).sum()
                 for (step in 1..count) {
                     val fraction = step.toDouble() / count
-                    val at = FlightTerrainTilePlanner.greatCircleInterpolate(from, to, fraction)
+                    // Use the stop's exact coordinates so a dwell has zero geographic length.
+                    val at = if (step == count) to else FlightTerrainTilePlanner.greatCircleInterpolate(from, to, fraction)
                     val blockProgress =
                         ((before + segmentDistance * fraction) / blockDistance).coerceIn(0.0, 1.0)
-                    timestamp += (segmentDuration / count).coerceAtLeast(1L)
+                    timestamp = segmentStart + elapsedAtStep(duration, step, count)
                     future +=
                         futureSample(
-                            index = sampleIndex++,
+                            index = firstIndex + future.size,
                             legIndex = fix.legIndex,
                             timestamp = timestamp,
                             point = at,
                             altitude =
                                 altitudeForBlock(blockProgress, blockInitialAltitude, cruise),
-                            speed = (segmentDistance * 1000 / (segmentDuration / 1000.0)).toFloat(),
+                            speed = (segmentDistance * 1000 / (duration / 1000.0)).toFloat(),
                         )
                 }
+                before += segmentDistance
             }
-            val dwellPerStop = (dwellDurations.getOrElse(dwellIndex) { 0L } * dwellScale).toLong()
-            if (landingTarget != targets.lastIndex && dwellPerStop > 0L) {
-                dwellIndex++
-                val target = targets[landingTarget]
-                val count = ceil(dwellPerStop / 30_000.0).toInt().coerceIn(1, 2000)
-                repeat(count) {
-                    timestamp += (dwellPerStop / count).coerceAtLeast(1L)
-                    future +=
-                        futureSample(
-                            index = sampleIndex++,
-                            legIndex = fix.legIndex,
-                            timestamp = timestamp,
-                            point = target.second,
-                            altitude = 0.0,
-                            speed = 0f,
-                        )
-                }
+            // A zero-length connection still consumes its own slot in the schedule.
+            if (landingTarget != targets.lastIndex) {
+                val departure = scheduledBlocks?.getOrNull(blockIndex + 1)?.departureMillis ?: (timestamp + defaultDwell)
+                waitUntil(departure, targets[landingTarget].second, 0.0)
             }
             blockStart = landingTarget + 1
             blockIndex++
@@ -170,13 +156,14 @@ internal object FlightLiveTimeline {
         ) {
             future[future.lastIndex] = future.last().copy(timestampMillis = scheduledArrival)
         }
-        return recordedFlightTrip(
-            recorded?.name ?: "",
-            // Keep the measured prefix byte-for-byte as supplied by the recorder. Only the
-            // display-only samples may receive derived bearings.
-            measured + FlightTrackMath.fillMissingBearings(future),
-        )
+        return future
     }
+
+    private fun sampleCount(duration: Long): Int = ceil(duration / 30_000.0).toInt().coerceIn(1, 2000)
+
+    // Distribute the remainder without multiplying a potentially long interval by the step count.
+    private fun elapsedAtStep(duration: Long, step: Int, count: Int): Long =
+        duration / count * step + duration % count * step / count
 
     private fun stopoverCount(
         plan: FlightPlan,

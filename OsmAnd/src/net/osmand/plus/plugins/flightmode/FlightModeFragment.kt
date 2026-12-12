@@ -37,7 +37,6 @@ class FlightModeFragment : BaseFullScreenFragment() {
 	private var previousHudVisibility = View.VISIBLE
 	private var previousMapState: MapState? = null
 	private var pausedFlightMapState: MapState? = null
-	private var lastMapRefreshMillis = 0L
 	private var splitMapViewport: FlightSplitMapViewport? = null
 	private var splitMapBounds: android.graphics.Rect? = null
 	private var mapInteractionBlockerLayer: FlightMapInteractionBlockerLayer? = null
@@ -302,11 +301,7 @@ class FlightModeFragment : BaseFullScreenFragment() {
 		ensureFlightMapRenderer()
 		setFlightProjection(true)
 		pausedFlightMapState?.let { state ->
-			val map = app.osmandMap.mapView
-			map.setLatLon(state.latitude, state.longitude)
-			map.setZoomWithFloatPart(state.zoom, state.zoomFloatPart)
-			map.setRotate(state.rotation, true)
-			map.setElevationAngle(state.elevationAngle)
+			applyMapState(state)
 			flightMapViewInitialized = true
 		}
 		disableNativeFlightRelief()
@@ -429,11 +424,21 @@ class FlightModeFragment : BaseFullScreenFragment() {
 		photos: List<FlightPhotoAttachment>
 	) {
 		// Photo editing must not rebuild the hidden native flight layer on every finger movement.
-		if (!isResumed || !FlightWorkPolicy.nativeMapVisible(viewModel.uiState.page, showFlightCamera, viewModel.uiState.mixedTerrainMap)) return
-		replayMapLayer?.update(trip, sample, showPoints, photos,
-			recorded = viewModel.uiState.sessionMode != FlightSessionMode.PREPARE)
-		replayMapLayer?.updateHypothesis(if(viewModel.uiState.sessionMode==FlightSessionMode.LIVE) viewModel.uiState.plan else null,
-			viewModel.uiState.liveState.latest)
+		val state = viewModel.uiState
+		if (!isResumed || !FlightWorkPolicy.nativeMapVisible(state.page, showFlightCamera, state.mixedTerrainMap)) return
+		// The resumed map effect supplies the current trip and pending photos. Wait for it
+		// before installing the model and building potentially large route geometry.
+		val layer = replayMapLayer ?: FlightReplayMapLayer(requireContext()).also {
+			app.osmandMap.mapView.addLayer(it, REPLAY_MAP_LAYER_Z_ORDER)
+			replayMapLayer = it
+		}
+		layer.update(trip, sample, showPoints, photos, recorded = state.sessionMode != FlightSessionMode.PREPARE)
+		val live = state.liveState.takeIf { state.sessionMode == FlightSessionMode.LIVE }
+		layer.updateHypothesis(state.plan.takeIf { live != null }, live?.latest, live?.tracking?.completedFlights ?: 0)
+		followAircraftOnMap(sample)
+	}
+
+	private fun followAircraftOnMap(sample: FlightSample?) {
 		if (sample == null || !viewModel.uiState.mapFollowing) return
 		val mapView = app.osmandMap.mapView
 		if (viewModel.uiState.mapHeadingLocked) {
@@ -444,15 +449,11 @@ class FlightModeFragment : BaseFullScreenFragment() {
 			flightMapViewInitialized = true
 		}
 		centerAircraftOnMap(sample)
-		val now = System.currentTimeMillis()
-		if (now - lastMapRefreshMillis >= MAP_REFRESH_INTERVAL_MILLIS) {
-			lastMapRefreshMillis = now
-			mapView.refreshMap()
-		}
 	}
 
 	private fun centerAircraftOnMap(sample: FlightSample) {
-		val height = replayMapLayer?.visualHeightForSample(viewModel.uiState.trip, sample)
+		if (!isResumed) return
+		val height = replayMapLayer?.visualHeightForSample(viewModel.uiState.trip, sample) ?: return
 		app.osmandMap.mapView.centerFlightAircraft(sample, height)
 	}
 
@@ -469,15 +470,6 @@ class FlightModeFragment : BaseFullScreenFragment() {
 			FlightMapInteractionBlockerLayer(requireContext()).also { layer ->
 				mapView.addLayer(layer, MAP_INTERACTION_BLOCKER_Z_ORDER)
 				mapInteractionBlockerLayer = layer
-			}
-		}
-		if (replayMapLayer == null) {
-			FlightReplayMapLayer(requireContext()).also { layer ->
-				mapView.addLayer(layer, REPLAY_MAP_LAYER_Z_ORDER)
-				replayMapLayer = layer
-				val state = viewModel.uiState
-				layer.update(state.trip, state.snapshot?.sample, state.showTrackPoints, state.photos,
-					recorded = state.sessionMode != FlightSessionMode.PREPARE)
 			}
 		}
 	}
@@ -586,12 +578,19 @@ class FlightModeFragment : BaseFullScreenFragment() {
 
 	private fun restoreMapState() {
 		val state = previousMapState ?: return
-		val mapView = app.osmandMap.mapView
-		mapView.setLatLon(state.latitude, state.longitude)
-		mapView.setZoomWithFloatPart(state.zoom, state.zoomFloatPart)
-		mapView.setRotate(state.rotation, true)
-		mapView.setElevationAngle(state.elevationAngle)
+		applyMapState(state)
 		previousMapState = null
+	}
+
+	private fun applyMapState(state: MapState) {
+		val mapView = app.osmandMap.mapView
+		// setRotate starts an asynchronous animation that can overwrite the next heading lock.
+		// Restore synchronously and set the target last, after zoom/rotation around the old pivot.
+		mapView.animatedDraggingThread.stopAnimatingSync()
+		mapView.setZoomWithFloatPart(state.zoom, state.zoomFloatPart)
+		mapView.rotateToAnimate(state.rotation)
+		mapView.setElevationAngle(state.elevationAngle)
+		mapView.setLatLon(state.latitude, state.longitude)
 	}
 
 	/**
@@ -645,6 +644,11 @@ class FlightModeFragment : BaseFullScreenFragment() {
 			setFlightProjection(true)
 			updateSatelliteOverlay()
 			updateNativeMapRendering()
+			// A paused replay may never emit another sample after switching from Canvas to GL.
+			val state = viewModel.uiState
+			if (replayMapLayer != null && FlightWorkPolicy.nativeMapVisible(state.page, showFlightCamera, state.mixedTerrainMap)) {
+				followAircraftOnMap(state.snapshot?.sample)
+			}
 		}
 		if (NativeCoreContext.isInit()) {
 			attachRenderer()
@@ -668,7 +672,6 @@ class FlightModeFragment : BaseFullScreenFragment() {
 
 	companion object {
 		private const val TAG = "FlightModeFragment"
-		private const val MAP_REFRESH_INTERVAL_MILLIS = 250L
 		private const val MAP_INTERACTION_BLOCKER_Z_ORDER = 1_000f
 		private const val REPLAY_MAP_LAYER_Z_ORDER = 999f
 

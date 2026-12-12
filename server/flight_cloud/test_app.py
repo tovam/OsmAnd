@@ -1,4 +1,5 @@
 """Exercise the real WSGI application with synthetic tokens/journals, never a running account."""
+import contextlib
 import hashlib
 import io
 import json
@@ -14,18 +15,23 @@ TOKEN = "synthetic-test-account-one-token-00001"
 OTHER = "synthetic-test-account-two-token-00002"
 
 
-def archive(name="Synthetic flight", photo=False, extra=None, planned=False, photo_id="photo1", calibration=None):
+def archive(name="Synthetic flight", photo=False, extra=None, planned=False, photo_id="photo1", calibration=None,
+            samples=None, battery=None, photo_bytes=b"synthetic-image-not-a-user-photo"):
     memory = io.BytesIO()
     journal = {"schemaVersion": 9, "id": "synthetic-flight", "name": name,
                "trip": {"samples": [] if planned else [[0, 0, 0]]}, "offlineAssets": {}, "offlineRequest": {},
                "plan": {"stops": [{"name": "City A"}, {"name": "City B"}], "preparation": {"departureMillis": 1800000000000}},
                "photos": [{"id": photo_id, "storageName": "image-0.jpg", "calibration": calibration or {"synthetic": True}}] if photo else []}
+    if samples is not None:
+        journal["trip"]["samples"] = samples
+    if battery is not None:
+        journal["battery"] = battery
     with zipfile.ZipFile(memory, "w", zipfile.ZIP_DEFLATED) as output:
         output.writestr("journey.json", json.dumps(journal))
         if not planned:
             output.writestr("track.gpx", "<gpx/>")
         if photo:
-            output.writestr("photos/image-0.jpg", b"synthetic-image-not-a-user-photo")
+            output.writestr("photos/image-0.jpg", photo_bytes)
         if extra:
             output.writestr(*extra)
     return memory.getvalue()
@@ -104,6 +110,19 @@ class CloudTest(unittest.TestCase):
     def test_forged_lease_rejected(self):
         lease = self.lease()
         self.assertEqual(self.put(HTTP_X_EDIT_TOKEN=lease[:-1] + ("0" if lease[-1] != "0" else "1"), HTTP_IF_NONE_MATCH="*")["status"], 403)
+
+    def test_create_cannot_commit_after_lease_expires_waiting_for_other_journey(self):
+        locked = self.app.locked
+
+        @contextlib.contextmanager
+        def delayed_lock(account):
+            with locked(account) as directory:
+                self.now += 901
+                yield directory
+
+        self.app.locked = delayed_lock
+        self.assertEqual(self.put(HTTP_X_EDIT_TOKEN=self.lease(), HTTP_IF_NONE_MATCH="*")["status"], 403)
+        self.assertEqual(self.call("GET", "/v1/journeys")["json"]["journeys"], [])
 
     def test_revision_conflict_never_overwrites(self):
         lease = self.lease()
@@ -198,6 +217,34 @@ class CloudTest(unittest.TestCase):
         second = self.put(archive(), HTTP_X_EDIT_TOKEN=lease, HTTP_IF_MATCH='"'+first["revision"]+'"')["json"]
         self.assertEqual(second["kind"], "past")
         self.assertEqual(self.put(archive(planned=True), HTTP_X_EDIT_TOKEN=lease, HTTP_IF_MATCH='"'+second["revision"]+'"')["status"], 409)
+
+    def test_current_revision_allows_appending_but_not_replacing_measurements(self):
+        lease = self.lease()
+        samples = [{"latitude": 1, "longitude": 2, "timestampMillis": n} for n in (1000, 2000)]
+        battery = [[1000, 80, False]]
+        original = archive(samples=samples, battery=battery)
+        first = self.put(original, HTTP_X_EDIT_TOKEN=lease, HTTP_IF_NONE_MATCH="*")["json"]
+        headers = dict(HTTP_X_EDIT_TOKEN=lease, HTTP_IF_MATCH='"' + first["revision"] + '"')
+        for update in (archive(samples=samples[:1], battery=battery),
+                       archive(samples=list(reversed(samples)), battery=battery),
+                       archive(samples=samples, battery=[])):
+            self.assertEqual(self.put(update, **headers)["status"], 409)
+            self.assertEqual(self.call("GET", "/v1/journeys/trip1/archive")["body"], original)
+        continued = [dict(sample, bearingDegrees=90) for sample in samples]
+        continued.append(dict(samples[-1], timestampMillis=3000))
+        result = self.put(archive(samples=continued, battery=battery + [[3000, 79, False]]), **headers)
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(result["json"]["sampleCount"], 3)
+
+    def test_original_photo_cannot_be_replaced_by_same_id_with_different_bytes(self):
+        lease = self.lease()
+        original = archive(photo=True, photo_bytes=b"original")
+        first = self.put(original, HTTP_X_EDIT_TOKEN=lease, HTTP_IF_NONE_MATCH="*")["json"]
+        for contents in (b"orig", b"original-extension", b"replaced"):
+            result = self.put(archive(photo=True, photo_bytes=contents), HTTP_X_EDIT_TOKEN=lease,
+                              HTTP_IF_MATCH='"' + first["revision"] + '"')
+            self.assertEqual(result["status"], 409)
+        self.assertEqual(self.call("GET", "/v1/journeys/trip1/archive")["body"], original)
 
     def test_only_current_and_previous_archive_retained(self):
         lease, revision = self.lease(), None

@@ -220,50 +220,58 @@ class FlightJourneyStore(private val context: Context) {
 	}
 
 	fun save(journey: FlightJourney): FlightJourney =
-		save(journey, mergePreviousAssets = true, mergeRecording = true)
+		save(journey, mergeRecording = true)
 
 	/**
 	 * Writes editable journal metadata while this exact real flight is still being recorded.
 	 *
 	 * The recorder owns the append-only measurement log until it stops. Reading that log here would
 	 * serialize an arbitrary-length replay behind GPS fsyncs and make a UI-only save wait for every
-	 * recorded event. The JSON journal is intentionally saved as the metadata snapshot supplied by
-	 * the caller; the untouched log is merged by [load] and by the normal [save] used at
-	 * finalization. If the recorder stopped meanwhile, use the ordinary merged save instead.
+	 * recorded event. Use the recorder's last durable snapshot, even if the UI is hidden, filtered
+	 * or behind on updates. If the recorder stopped meanwhile, use the ordinary merged save.
 	 */
 	fun saveActiveRecordingMetadata(journey: FlightJourney): FlightJourney = synchronized(STORE_LOCK) {
-		save(journey, mergePreviousAssets = true,
-			mergeRecording = !canSaveActiveRecordingMetadata(FlightRecordingService.state.value, journey.id))
+		val live = FlightRecordingService.state.value
+		val trip = live.trip
+		if (trip != null && canSaveActiveRecordingMetadata(live, journey.id)) {
+			save(journey.copy(trip = trip, batteryHistory = live.battery), mergeRecording = false)
+		} else save(journey)
 	}
 
 	private fun save(
 		journey: FlightJourney,
-		mergePreviousAssets: Boolean,
 		mergeRecording: Boolean
 	): FlightJourney = synchronized(STORE_LOCK) {
 		val target=File(journeysDirectory,"${validatedId(journey.id)}.$JOURNEY_FILE_EXTENSION")
-		val previous=if(target.isFile) JSONObject(android.util.AtomicFile(target).openRead().bufferedReader().use { it.readText() }) else JSONObject()
-		val previousAssets=offlineAssetsFromJson(previous.optJSONObject("offlineAssets"))
-		val previousRequest=offlineAssetsFromJson(previous.optJSONObject("offlineRequest"))
+		val (previousAssets, previousRequest) = if (target.isFile || File(target.path + ".bak").isFile)
+			FlightJournalSummaries.readManifests(android.util.AtomicFile(target).openRead().bufferedReader())
+		else FlightOfflineAssets() to FlightOfflineAssets()
 		val recorded=if (mergeRecording) FlightRecordingStore(context,journey.id).merge(journey) else journey
-		val request=FlightOfflineAssets((recorded.offlineRequest.terrainTiles+previousRequest.terrainTiles).distinct(),
-			(recorded.offlineRequest.standardSatelliteTiles+previousRequest.standardSatelliteTiles).distinct())
+		// A new download replaces the request, not the verified files. A metadata-only edit
+		// has no request and must leave the worker's existing manifest intact.
+		val request = recorded.offlineRequest.takeIf {
+			it.terrainTiles.isNotEmpty() || it.standardSatelliteTiles.isNotEmpty()
+		} ?: previousRequest
 		// Requests are not completed assets. Verification belongs to the explicit offline worker.
-		val combined=if (mergePreviousAssets) FlightOfflineAssets((recorded.offlineAssets.terrainTiles+previousAssets.terrainTiles).distinct(),
-			(recorded.offlineAssets.standardSatelliteTiles+previousAssets.standardSatelliteTiles).distinct()) else recorded.offlineAssets
+		val combined=FlightOfflineAssets((recorded.offlineAssets.terrainTiles+previousAssets.terrainTiles).distinct(),
+			(recorded.offlineAssets.standardSatelliteTiles+previousAssets.standardSatelliteTiles).distinct())
 		val storedJourney = recorded.copy(
 			offlineRequest=request,
 			offlineAssets = combined
 		)
-		val safeId = validatedId(storedJourney.id)
-		val destination = File(journeysDirectory, "$safeId.$JOURNEY_FILE_EXTENSION")
+		writeSnapshot(storedJourney)
+	}
+
+	/** Caller holds STORE_LOCK and has already reconciled measurements and offline assets. */
+	private fun writeSnapshot(storedJourney: FlightJourney): FlightJourney {
+		val destination = File(journeysDirectory, "${validatedId(storedJourney.id)}.$JOURNEY_FILE_EXTENSION")
 		val atomic = android.util.AtomicFile(destination)
 		val stream = atomic.startWrite()
 		try { stream.write(journeyToJson(storedJourney).toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
 		catch (error: Exception) { atomic.failWrite(stream); throw error }
 		// A disposable index failure must not turn a successful journal write into data loss.
 		runCatching { FlightJournalSummaries.write(destination, storedJourney.toLibrarySummary()) }
-		storedJourney
+		return storedJourney
 	}
 
 	/** Remove only a fully published private copy; never remove an active or scheduled flight. */
@@ -295,9 +303,13 @@ class FlightJourneyStore(private val context: Context) {
 		for (target in targets) if (target.exists() && !target.delete()) throw IOException("removal_unverified")
 	}
 
-	/** A single transaction prevents a recorder/download completion overwriting concurrent photo edits. */
-	fun update(id: String, transform: (FlightJourney) -> FlightJourney): FlightJourney = synchronized(STORE_LOCK) {
-		save(transform(load(id)))
+	/** Stop has flushed the final fix. Read the latest metadata and merge the log exactly once. */
+	internal fun finishRecording(id: String): FlightJourney = synchronized(STORE_LOCK) {
+		val latest = load(id)
+		writeSnapshot(latest.copy(
+			updatedAtMillis = System.currentTimeMillis(),
+			plan = latest.plan.copy(preparation = latest.plan.preparation?.copy(automatic = false)),
+		))
 	}
 
 	/** A completed check replaces only its own inventory, without losing unrelated assets or edits. */
@@ -309,16 +321,20 @@ class FlightJourneyStore(private val context: Context) {
 			(latest.offlineAssets.terrainTiles.filterNot { it in terrain } + verified.terrainTiles).distinct(),
 			(latest.offlineAssets.standardSatelliteTiles.filterNot { it in satellite } + verified.standardSatelliteTiles).distinct()
 		)
-		save(latest.copy(offlineAssets = assets), mergePreviousAssets = false, mergeRecording = true)
+		writeSnapshot(latest.copy(offlineAssets = assets))
 	}
 
-	fun load(id: String): FlightJourney = synchronized(STORE_LOCK) {
+	fun load(id: String): FlightJourney = load(id, startingRecorder = false)
+
+	internal fun load(id: String, startingRecorder: Boolean): FlightJourney = synchronized(STORE_LOCK) {
 		val file = File(journeysDirectory, "${validatedId(id)}.$JOURNEY_FILE_EXTENSION")
-		if (!file.isFile) throw IOException("Journal de vol introuvable")
+		if (!file.isFile && !File(file.path + ".bak").isFile) throw IOException("Journal de vol introuvable")
 		val loaded = journeyFromJson(JSONObject(android.util.AtomicFile(file).openRead().bufferedReader().use { it.readText() })) { storageName ->
 			File(mediaDirectory, flightPhotoStorageName(storageName)).absolutePath
 		}
-		FlightRecordingStore(context, loaded.id).merge(loaded)
+		if (loaded.id != id || (startingRecorder && loaded.simulation))
+			throw IOException(context.getString(net.osmand.plus.R.string.flight_recording_inconsistent))
+		FlightRecordingStore(context, id).merge(loaded, startingRecorder)
 	}
 
 	fun isJourneyArchive(uri: Uri): Boolean = context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->
@@ -407,6 +423,7 @@ class FlightJourneyStore(private val context: Context) {
 				parsed.copy(
 					id = UUID.randomUUID().toString(),
 					updatedAtMillis = now,
+					plan = parsed.plan.copy(preparation = parsed.plan.preparation?.copy(automatic = false)),
 					offlineAssets = importedAssets
 				)
 			).also { saved = true }
@@ -1112,15 +1129,9 @@ class FlightJourneyStore(private val context: Context) {
 	private fun File.isUsableFile(): Boolean = isFile && length() > 0L
 
 	private fun normalizedTiles(tiles: Iterable<TerrainTileId>): List<TerrainTileId> = tiles
-		.filter(::isValidTileId)
+		.filter(::validJournalTile)
 		.distinct()
 		.sortedWith(compareBy<TerrainTileId>({ it.zoom }, { it.y }, { it.x }))
-
-	private fun isValidTileId(tile: TerrainTileId): Boolean {
-		if (tile.zoom !in MINIMUM_ARCHIVE_TILE_ZOOM..MAXIMUM_ARCHIVE_TILE_ZOOM) return false
-		val dimension = 1 shl tile.zoom
-		return tile.x in 0 until dimension && tile.y in 0 until dimension
-	}
 
 	private fun offlineEntryName(prefix: String, tile: TerrainTileId, extension: String): String =
 		"$prefix${tile.zoom}/${tile.x}/${tile.y}.$extension"
@@ -1134,7 +1145,7 @@ class FlightJourneyStore(private val context: Context) {
 			x = parts[1].toIntOrNull() ?: return null,
 			y = parts[2].removeSuffix(".$extension").toIntOrNull() ?: return null
 		)
-		return tile.takeIf(::isValidTileId)
+		return tile.takeIf(::validJournalTile)
 	}
 
 	private fun writeFileEntry(zip: ZipOutputStream, file: File, entryName: String) {
@@ -1245,8 +1256,6 @@ class FlightJourneyStore(private val context: Context) {
 		private const val MAXIMUM_JSON_BYTES = 32L * 1024L * 1024L
 		private const val MAXIMUM_ARCHIVE_BYTES = 512L * 1024L * 1024L
 		private const val MAXIMUM_OFFLINE_TILE_BYTES = 4L * 1024L * 1024L
-		private const val MINIMUM_ARCHIVE_TILE_ZOOM = 0
-		private const val MAXIMUM_ARCHIVE_TILE_ZOOM = 22
 		private const val PHOTO_MATCH_TOLERANCE_MILLIS = 15L * 60L * 1_000L
 	}
 }

@@ -91,6 +91,7 @@
 
         <TextView
             android:id="@+id/local_report_text"
+            android:saveEnabled="false"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:autoLink="none"

@@ -3,7 +3,6 @@ package net.osmand.plus.plugins.flightmode
 import android.graphics.PointF
 import android.graphics.Rect
 import android.view.View
-import android.view.ViewTreeObserver
 import net.osmand.plus.activities.MapActivity
 import net.osmand.plus.helpers.MapDisplayPositionManager
 
@@ -25,11 +24,16 @@ class FlightSplitMapViewport(
 	private var savedPadding: Padding? = null
 	private var savedMapRatio: PointF? = null
 	private var savedMapRatioWasCustom = false
-	private var pendingBounds: Rect? = null
-	private var appliedBounds: Rect? = null
-	private var pendingApply: Runnable? = null
-	private var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
+	private val viewport = FlightViewportRequest()
 	private var disposed = false
+	private var applyScheduled = false
+	private val applyBounds = Runnable {
+		applyScheduled = false
+		if (!disposed && mapWrapper.isLaidOut) applyPendingBounds()
+	}
+	private val wrapperLayout = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+		if (l != oldL || t != oldT || r != oldR || b != oldB) scheduleApply()
+	}
 
 	/**
 	 * Requests a new visible map rectangle in screen coordinates. The request is applied
@@ -37,18 +41,20 @@ class FlightSplitMapViewport(
 	 * together. Repeated requests before that pass coalesce to the last rectangle.
 	 */
 	fun updateBounds(screenBounds: Rect) {
-		if (disposed || screenBounds.isEmpty || screenBounds == appliedBounds || screenBounds == pendingBounds) return
+		if (disposed || screenBounds.isEmpty) return
 		captureOriginalStateIfNeeded()
-		pendingBounds = Rect(screenBounds)
-		scheduleApply()
+		if (viewport.request(FlightViewportRect(screenBounds.left, screenBounds.top, screenBounds.right, screenBounds.bottom))) {
+			scheduleApply()
+		}
 	}
 
 	/** Restores the padding and display ratio captured by the first update request. */
 	fun restore() {
 		if (disposed) return
-		cancelPendingCallbacks()
-		pendingBounds = null
-		appliedBounds = null
+		mapWrapper.removeOnLayoutChangeListener(wrapperLayout)
+		mapWrapper.removeCallbacks(applyBounds)
+		applyScheduled = false
+		viewport.clear()
 
 		val padding = savedPadding
 		val ratio = savedMapRatio
@@ -71,11 +77,11 @@ class FlightSplitMapViewport(
 		if (disposed) return
 		restore()
 		disposed = true
-		cancelPendingCallbacks()
 	}
 
 	private fun captureOriginalStateIfNeeded() {
 		if (savedPadding != null) return
+		mapWrapper.addOnLayoutChangeListener(wrapperLayout)
 		savedPadding = Padding(
 			mapWrapper.paddingLeft,
 			mapWrapper.paddingTop,
@@ -88,69 +94,23 @@ class FlightSplitMapViewport(
 	}
 
 	private fun scheduleApply() {
-		pendingApply?.let(mapWrapper::removeCallbacks)
-		val runnable = Runnable {
-			pendingApply = null
-			if (disposed || pendingBounds == null) return@Runnable
-			if (!mapWrapper.isLaidOut || mapWrapper.width <= 0 || mapWrapper.height <= 0) {
-				waitForPreDraw()
-			} else {
-				applyPendingBounds()
-			}
-		}
-		pendingApply = runnable
-		mapWrapper.post(runnable)
-	}
-
-	private fun waitForPreDraw() {
-		if (disposed || preDrawListener != null) return
-		val observer = mapWrapper.viewTreeObserver
-		if (!observer.isAlive) return
-		lateinit var listener: ViewTreeObserver.OnPreDrawListener
-		listener = ViewTreeObserver.OnPreDrawListener {
-			mapWrapper.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
-			preDrawListener = null
-			if (!disposed && pendingBounds != null && mapWrapper.isLaidOut &&
-				mapWrapper.width > 0 && mapWrapper.height > 0) {
-				applyPendingBounds()
-			}
-			true
-		}
-		preDrawListener = listener
-		observer.addOnPreDrawListener(listener)
+		if (!disposed && !applyScheduled) applyScheduled = mapWrapper.post(applyBounds)
 	}
 
 	private fun applyPendingBounds() {
-		val requested = pendingBounds ?: return
 		val location = IntArray(2)
 		mapWrapper.getLocationOnScreen(location)
-		val wrapper = Rect(
+		val wrapper = FlightViewportRect(
 			location[0],
 			location[1],
 			location[0] + mapWrapper.width,
 			location[1] + mapWrapper.height
 		)
-		val padding = flightViewportPadding(
-			FlightViewportRect(requested.left, requested.top, requested.right, requested.bottom),
-			FlightViewportRect(wrapper.left, wrapper.top, wrapper.right, wrapper.bottom)) ?: return
+		val padding = viewport.nextPadding(wrapper) ?: return
 		mapActivity.setMapViewPaddings(padding.left, padding.top, padding.right, padding.bottom)
 		// Padding makes the renderer child equal to the requested rectangle. Keep the
 		// native map target centred in that child without changing its geo anchor.
 		mapDisplayPositionManager.setCustomMapRatio(0.5f, 0.5f)
-		appliedBounds = Rect(requested)
-		pendingBounds = null
 		mapActivity.refreshMap()
-	}
-
-	private fun cancelPendingCallbacks() {
-		pendingApply?.let {
-			mapWrapper.removeCallbacks(it)
-			pendingApply = null
-		}
-		preDrawListener?.let {
-			mapWrapper.viewTreeObserver.takeIf { observer -> observer.isAlive }
-				?.removeOnPreDrawListener(it)
-			preDrawListener = null
-		}
 	}
 }

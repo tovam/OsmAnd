@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
+    <string name="flight_recording_inconsistent">The recording is incomplete or does not match this journal. The original measurements have been kept.</string>
+    <string name="fork_app_update_no_apk">No installable OsmAnd Smart APK was found in the release list.</string>
     <string name="flight_window_daylight_override">Daylight</string>
     <string name="flight_merge_title">Join two flights with a stopover</string>
     <string name="flight_merge_first">First recording</string>

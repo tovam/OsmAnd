@@ -52,9 +52,19 @@ internal fun flightDateRange(
             return it
         }
 
+    val samples = trip?.samples.orEmpty()
+    // Recorded histories are ordered; avoid walking the entire flight on every live append.
+    if (trip?.hasUsableTimestamps == true && samples.isNotEmpty() && samples.first().timestampMillis > 0L &&
+        samples.last().timestampMillis >= samples.first().timestampMillis) {
+        val first = samples.first().timestampMillis
+        return FlightDateRange(first, samples.last().timestampMillis.takeUnless { ongoing || it == first },
+            preparation?.departureOffsetMinutes ?: 0,
+            preparation?.scheduledFlights()?.lastOrNull()?.arrivalOffsetMinutes ?: 0,
+            if (simulated) FlightDateSource.SIMULATED else FlightDateSource.RECORDED, ongoing)
+    }
     var start: Long? = null
     var end: Long? = null
-    for (sample in trip?.samples.orEmpty()) {
+    for (sample in samples) {
         val timestamp = sample.timestampMillis.takeIf { it > 0L } ?: continue
         start = minOf(start ?: timestamp, timestamp)
         end = maxOf(end ?: timestamp, timestamp)

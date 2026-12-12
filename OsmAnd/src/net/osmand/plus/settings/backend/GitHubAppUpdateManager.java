@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -52,6 +53,8 @@ public final class GitHubAppUpdateManager {
 	}
 
 	private static final int MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024;
+	private static final long AUTO_CHECK_INTERVAL_MS = 15 * 60_000L;
+	private volatile long lastSuccessMillis;
 	private static volatile GitHubAppUpdateManager instance;
 	private final Context context;
 	private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -90,6 +93,14 @@ public final class GitHubAppUpdateManager {
 
 	public void removeListener(@NonNull Listener listener) {
 		listeners.remove(listener);
+	}
+
+	public synchronized void checkIfStale() {
+		if ((snapshot.state == State.AVAILABLE || snapshot.state == State.UP_TO_DATE)
+				&& SystemClock.elapsedRealtime() - lastSuccessMillis < AUTO_CHECK_INTERVAL_MS) {
+			return;
+		}
+		checkForUpdate();
 	}
 
 	public synchronized void checkForUpdate() {
@@ -144,8 +155,14 @@ public final class GitHubAppUpdateManager {
 				return;
 			}
 			JSONArray releases = new JSONArray(readUtf8(connection.getInputStream()));
-			GitHubAppRelease release = GitHubAppRelease.latestNewer(releases, installed);
-			publish(release == null ? State.UP_TO_DATE : State.AVAILABLE, release, null);
+			GitHubAppRelease release = GitHubAppRelease.latestInstallable(releases);
+			if (release == null) {
+				publish(State.ERROR, null, context.getString(R.string.fork_app_update_no_apk));
+				return;
+			}
+			lastSuccessMillis = SystemClock.elapsedRealtime();
+			boolean newer = release.versionCode > installed;
+			publish(newer ? State.AVAILABLE : State.UP_TO_DATE, newer ? release : null, null);
 		} catch (JSONException e) {
 			publish(State.ERROR, null, context.getString(R.string.fork_app_update_response_error));
 		} catch (IOException | SecurityException e) {
@@ -177,6 +194,7 @@ public final class GitHubAppUpdateManager {
 		Snapshot next = new Snapshot(state, release, error);
 		snapshot = next;
 		mainHandler.post(() -> {
+			if (next != snapshot) return;
 			for (Listener listener : listeners) {
 				listener.onAppUpdateStateChanged(next);
 			}

@@ -17,6 +17,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.osmand.plus.R
 
 @Composable
@@ -35,24 +37,15 @@ internal fun FlightIgnoredTimesDialog(
     val context = LocalContext.current
     val zone = remember { TimeZone.getDefault() }
     val busy = state.ignoredTimeRangesBusy
-    val automaticRanges =
-        remember(
-            source,
-            state.plan.preparation,
-            state.automaticFlightTimes,
-            state.restoredTimeRanges,
-            state.ignoredTimeRanges,
-        ) {
-            if (state.automaticFlightTimes)
-                subtractFlightTimeRanges(
-                    FlightAutomaticTimes.excluded(
-                        source,
-                        state.plan.preparation ?: FlightPreparation(),
-                    ),
-                    state.restoredTimeRanges + state.ignoredTimeRanges,
-                )
-            else emptyList()
-        }
+    val detected by produceState<List<FlightTimeRange>?>(null, source, state.plan.preparation, state.automaticFlightTimes) {
+        value = null
+        value = if (state.automaticFlightTimes) withContext(Dispatchers.Default) {
+            FlightAutomaticTimes.excluded(source, state.plan.preparation ?: FlightPreparation())
+        } else emptyList()
+    }
+    val automaticRanges = remember(detected, state.restoredTimeRanges, state.ignoredTimeRanges) {
+        subtractFlightTimeRanges(detected.orEmpty(), state.restoredTimeRanges + state.ignoredTimeRanges)
+    }
     fun change(ranges: List<FlightTimeRange>) =
         onChange(ranges, state.automaticFlightTimes, state.restoredTimeRanges)
     val valid = from <= to && from in first..last && to in first..last
@@ -179,7 +172,8 @@ internal fun FlightIgnoredTimesDialog(
                         )
                     state.ignoredTimeRangesError?.let { Text(it, fontSize = 11.sp) }
                     HorizontalDivider()
-                    if (state.ignoredTimeRanges.isEmpty())
+                    if (detected == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else if (state.ignoredTimeRanges.isEmpty() && automaticRanges.isEmpty())
                         Text(stringResource(R.string.flight_ignored_times_none), fontSize = 12.sp)
                 }
                 itemsIndexed(automaticRanges) { _, range ->

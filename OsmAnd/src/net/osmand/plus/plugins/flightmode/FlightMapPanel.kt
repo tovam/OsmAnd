@@ -19,10 +19,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -59,6 +61,9 @@ internal fun FlightMapPanel(
 ) {
     val host = LocalView.current
     val centerAircraft = LocalFlightCenterAircraft.current
+    fun recenterIfFollowing() {
+        if (state.mapFollowing) state.snapshot?.sample?.let { centerAircraft?.invoke(it) }
+    }
     val bounds by rememberUpdatedState(onBounds)
     var revision by remember { mutableIntStateOf(0) }
     val renderer = mapView?.mapRenderer
@@ -184,7 +189,9 @@ internal fun FlightMapPanel(
                 label = "%03d°".format(Math.floorMod((-(mapView?.rotate ?: 0f)).roundToInt(), 360)),
             ) {
                 onSetHeadingLocked(false)
-                mapView?.resetRotation()
+                mapView?.animatedDraggingThread?.stopAnimatingSync()
+                mapView?.rotateToAnimate(0f)
+                recenterIfFollowing()
             }
             val bearing = state.snapshot?.sample?.bearingDegrees?.takeIf { it.isFinite() }
             MapControl(
@@ -202,20 +209,22 @@ internal fun FlightMapPanel(
             }
             val topViewDescription = stringResource(R.string.flight_map_top_view)
             Box(
-                Modifier.size(36.dp)
+                Modifier.size(dimensionResource(R.dimen.ui_touch_target))
                     .semantics { contentDescription = topViewDescription }
                     .clickable(onClickLabel = topViewDescription) {
                         mapView?.setElevationAngle(90f)
+                        recenterIfFollowing()
                         mapView?.refreshMap()
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (renderer != null) "GL" else "V1", color = Color.White, fontSize = 9.sp)
+                    Text(if (renderer != null) "GL" else "V1", color = Color.White, fontSize = 9.sp, lineHeight = 11.sp)
                     Text(
                         "${(mapView?.elevationAngle ?: 90f).roundToInt()}°",
                         color = Color.White,
                         fontSize = 8.sp,
+                        lineHeight = 10.sp,
                     )
                 }
             }
@@ -259,31 +268,27 @@ internal fun FlightMapPanel(
                 )
             }
         }
-        FlightMapScales(
-            mapView,
-            revision,
-            state.snapshot?.sample?.speedMetersPerSecond?.toDouble() ?: 0.0,
-            Modifier.align(Alignment.BottomStart),
-        )
-        Row(
-            Modifier.align(Alignment.BottomEnd)
-                .width(184.dp)
-                .height(40.dp)
-                .background(Color(0xDD18252D))
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("OSM", color = Color.White, fontSize = 10.sp)
-            Slider(
-                value = blend.fraction,
-                onValueChange = blend.change,
-                modifier = Modifier.weight(1f),
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            FlightMapScales(
+                mapView,
+                revision,
+                state.snapshot?.sample?.speedMetersPerSecond?.toDouble() ?: 0.0,
+                Modifier.weight(1f, fill = false),
             )
-            Text(
-                stringResource(R.string.flight_map_blend, (blend.fraction * 100).roundToInt()),
-                color = Color.White,
-                fontSize = 10.sp,
-            )
+            val blendLabel = stringResource(R.string.flight_map_blend, (blend.fraction * 100).roundToInt())
+            Column(Modifier.widthIn(max = dimensionResource(R.dimen.ui_touch_target) * 8).fillMaxWidth(0.6f)
+                .background(Color(0xDD18252D)).padding(horizontal = 6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("OSM", color = Color.White, fontSize = 10.sp, lineHeight = 12.sp)
+                    Text(blendLabel, color = Color.White, fontSize = 10.sp, lineHeight = 12.sp)
+                }
+                Slider(
+                    value = blend.fraction,
+                    onValueChange = blend.change,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = blendLabel },
+                )
+            }
         }
     }
 }
@@ -344,7 +349,7 @@ internal fun MapControl(
 ) {
     val tint = if (!enabled) Color.Gray else if (active) Color(0xFF75DFAB) else Color.White
     Box(
-        Modifier.size(36.dp)
+        Modifier.size(dimensionResource(R.dimen.ui_touch_target))
             .semantics { contentDescription = description }
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -359,14 +364,15 @@ internal fun MapControl(
                         rotationZ = rotation
                     },
             )
-            if (label != null) Text(label, color = tint, fontSize = 8.sp, maxLines = 1)
+            if (label != null) Text(label, color = tint, fontSize = 9.sp, lineHeight = 11.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
 internal fun FlightCompactScale(label: String, fraction: Float) {
-    Text(label, color = Color.White, fontSize = 10.sp)
+    Text(label, color = Color.White, fontSize = 10.sp, lineHeight = 12.sp)
     Canvas(Modifier.width(90.dp).height(7.dp)) {
         val end = size.width * fraction.coerceIn(0f, 1f)
         drawLine(Color.White, Offset(0f, 2f), Offset(end, 2f), 2f)

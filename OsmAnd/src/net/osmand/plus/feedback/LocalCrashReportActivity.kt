@@ -54,6 +54,7 @@ class LocalCrashReportActivity : AppCompatActivity() {
 			isAppearanceLightNavigationBars = !night
 		}
 		val report = findViewById<TextView>(R.id.local_report_text)
+		var displayedText: String? = null
 		val status = findViewById<TextView>(R.id.local_report_status)
 		val copy = findViewById<Button>(R.id.local_report_copy)
 		val save = findViewById<Button>(R.id.local_report_save)
@@ -85,7 +86,10 @@ class LocalCrashReportActivity : AppCompatActivity() {
 			repeatOnLifecycle(Lifecycle.State.STARTED) {
 				model.state.collect { state ->
 					// Do not reset selection/scroll position when only export status changes.
-					if (report.text.toString() != state.text.orEmpty()) report.text = state.text.orEmpty()
+					if (displayedText !== state.text) {
+						displayedText = state.text
+						report.text = displayedText.orEmpty()
+					}
 					copy.isEnabled = state.text != null
 					save.isEnabled = state.text != null && !state.saving
 					retry.isVisible = state.text == null && !state.loading

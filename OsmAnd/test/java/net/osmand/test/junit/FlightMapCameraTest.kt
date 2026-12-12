@@ -6,6 +6,15 @@ import org.junit.Test
 
 class FlightMapCameraTest {
     @Test
+    fun raisedAircraftUsesParallaxUntilNativeProjectionSwitchesToOrthographic() {
+        val location = 45.0 to 4.0
+        assertEquals(location, flightAircraftMapTarget(45.0, 4.0, 10_000f, 89.999f, 0f))
+        val tilted = flightAircraftMapTarget(45.0, 4.0, 10_000f, 89.995f, 0f)
+        assertTrue(tilted.first > location.first)
+        assertEquals(location.second, tilted.second, 0.000001)
+    }
+
+    @Test
     fun headingLockEnablesBothCenterLockAndFollowFromFreeMap() {
         val state = FlightUiState(mapFollowing = false).withMapHeadingLocked(true)
         assertTrue(state.mapHeadingLocked)

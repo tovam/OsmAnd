@@ -191,6 +191,38 @@ class FlightCloudArchiveTest {
     }
 
     @Test
+    fun removalVerificationChecksTheRecorderAndPhotoContentsEvenAtTheSameTimestamp() = fixture { dir, store, journey ->
+        val archive = File(dir, "backup.zip")
+        val local = journey.copy(plan = journey.plan.copy(preparation = FlightPreparation(automatic = false)))
+        store.writeCloudArchive(local, local.photos.map { it.id }.toSet(), archive)
+        store.imported = store.serialized.copy(id = "other-phone")
+        store.verifyCloudBackup(archive, local)
+        // Server merges can retain more photos than this copy holds.
+        store.verifyCloudBackup(archive, local.copy(photos = local.photos.takeLast(1)))
+        val fix = FlightSample(0, 0, 1800000000000L, 45.0, 10.0, 12000.0, 250f, 90f, 5f)
+        for (changed in listOf(
+            local.copy(trip = recordedFlightTrip("Test", listOf(fix))),
+            local.copy(batteryHistory = listOf(FlightBatteryPoint(fix.timestampMillis, 75f, false))),
+            local.copy(photos = listOf(local.photos.first().copy(rotationDegrees = 87f))),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { store.verifyCloudBackup(archive, changed) }
+        }
+        File(local.photos.first().localPath).writeBytes(byteArrayOf(3, 2, 1))
+        assertThrows(IllegalArgumentException::class.java) { store.verifyCloudBackup(archive, local) }
+        assertNull(store.saved)
+    }
+
+    @Test
+    fun partialPublicationDoesNotBackUpOmittedOriginal() = fixture { dir, store, journey ->
+        val archive = File(dir, "partial.zip")
+        val local = journey.copy(plan = journey.plan.copy(preparation = FlightPreparation(automatic = false)))
+        store.writeCloudArchive(local, setOf("photo-a"), archive)
+        store.imported = store.serialized
+        assertThrows(IllegalArgumentException::class.java) { store.verifyCloudBackup(archive, local) }
+        assertNull(store.saved)
+    }
+
+    @Test
     fun recordedFlightIncludesGpx() = fixture { dir, store, journey ->
         val point = FlightSample(0, 0, 1800000000000L, 45.0, 10.0, 12000.0, 250f, 90f, 5f)
         val recorded = journey.copy(trip = recordedFlightTrip("Recorded", listOf(point)))
@@ -225,7 +257,7 @@ class FlightCloudArchiveTest {
                     zip.closeEntry()
                 }
             }
-            assertThrows(IllegalArgumentException::class.java) { store.importCloudArchive(archive) }
+            assertThrows(java.io.IOException::class.java) { store.importCloudArchive(archive) }
             assertNull(store.saved)
         }
     }

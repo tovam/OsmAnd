@@ -118,8 +118,14 @@ public final class FunctionGemmaModelManager {
 		return getModelFile().isFile();
 	}
 
+	// Showing the search button does not require probing the model file.
+	public static boolean isEnabled(@NonNull Context context) {
+		return context.getApplicationContext().getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+				.getBoolean(KEY_ENABLED, true);
+	}
+
 	public boolean isEnabled() {
-		return preferences.getBoolean(KEY_ENABLED, true);
+		return isEnabled(context);
 	}
 
 	public void setEnabled(boolean enabled) {
@@ -162,7 +168,7 @@ public final class FunctionGemmaModelManager {
 		listeners.remove(listener);
 	}
 
-	public void download() {
+	public synchronized void download() {
 		if (snapshot.state == State.DOWNLOADING || snapshot.state == State.VERIFYING) {
 			return;
 		}
@@ -177,6 +183,7 @@ public final class FunctionGemmaModelManager {
 			return;
 		}
 		cancelRequested.set(false);
+		publish(State.DOWNLOADING, 0, -1, null);
 		executor.execute(() -> runDownload(sourceUrl, sha256));
 	}
 
@@ -214,9 +221,11 @@ public final class FunctionGemmaModelManager {
 
 		HttpURLConnection connection = null;
 		try {
+			checkCancelled();
 			connection = openFollowingRedirects(sourceUrl);
+			checkCancelled();
 			int status = connection.getResponseCode();
-			if (status < 200 || status >= 300) {
+			if (status != HttpURLConnection.HTTP_OK) {
 				throw new IOException("HTTP " + status);
 			}
 			long total = connection.getContentLengthLong();
@@ -228,28 +237,32 @@ public final class FunctionGemmaModelManager {
 			}
 			publish(State.DOWNLOADING, 0, total, null);
 			long downloaded = copyDownload(connection.getInputStream(), partial, total);
-			if (cancelRequested.get()) {
-				throw new DownloadCancelledException();
-			}
+			checkCancelled();
 			publish(State.VERIFYING, downloaded, total, null);
-			verifyModel(partial, expectedSha256);
+			verifyModel(partial, total, expectedSha256);
+			checkCancelled();
 			Os.rename(partial.getAbsolutePath(), model.getAbsolutePath());
 			FunctionGemmaRuntime.release();
 			publish(State.READY, model.length(), model.length(), null);
-		} catch (DownloadCancelledException e) {
-			if (partial.exists()) {
-				partial.delete();
-			}
-			publish(model.isFile() ? State.READY : State.NOT_INSTALLED, 0, 0, null);
 		} catch (Exception e) {
 			if (partial.exists()) {
 				partial.delete();
 			}
-			publish(State.ERROR, 0, 0, safeMessage(e));
+			if (cancelRequested.get()) {
+				publish(model.isFile() ? State.READY : State.NOT_INSTALLED, 0, 0, null);
+			} else {
+				publish(State.ERROR, 0, 0, safeMessage(e));
+			}
 		} finally {
 			if (connection != null) {
 				connection.disconnect();
 			}
+		}
+	}
+
+	private void checkCancelled() throws DownloadCancelledException {
+		if (cancelRequested.get()) {
+			throw new DownloadCancelledException();
 		}
 	}
 
@@ -262,9 +275,7 @@ public final class FunctionGemmaModelManager {
 		     BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(target))) {
 			int count;
 			while ((count = input.read(buffer)) != -1) {
-				if (cancelRequested.get()) {
-					throw new DownloadCancelledException();
-				}
+				checkCancelled();
 				downloaded += count;
 				if (downloaded > MAX_MODEL_BYTES) {
 					throw new IOException("Le fichier dépasse la limite de 1,5 Go");
@@ -315,8 +326,9 @@ public final class FunctionGemmaModelManager {
 		}
 	}
 
-	private void verifyModel(@NonNull File model, @NonNull String expectedSha256) throws Exception {
-		if (model.length() < MAGIC.length) {
+	private void verifyModel(@NonNull File model, long expectedLength, @NonNull String expectedSha256) throws Exception {
+		long length = model.length();
+		if (length <= MAGIC.length || (expectedLength >= 0 && length != expectedLength)) {
 			throw new IOException("Le fichier téléchargé est vide ou incomplet");
 		}
 		byte[] header = new byte[MAGIC.length];
@@ -340,6 +352,7 @@ public final class FunctionGemmaModelManager {
 		try (InputStream input = new BufferedInputStream(new FileInputStream(file))) {
 			int count;
 			while ((count = input.read(buffer)) != -1) {
+				checkCancelled();
 				digest.update(buffer, 0, count);
 			}
 		}

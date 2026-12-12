@@ -40,6 +40,15 @@ class FlightCloudMultiPhoneTest {
         )
 
     @Test
+    fun recorderAppendBeforeMetadataSaveDoesNotClaimTheRecordingWasSent() {
+        val recorded = phoneBCopy.copy(sampleCount = 1)
+        val row = FlightLibraryRow(recorded, initialRemote, binding)
+        assertEquals(FlightVersionState.LOCAL_CHANGED, row.versionState(false, true))
+        assertEquals(FlightVersionState.SERVER_CHANGED,
+            row.copy(remote = initialRemote.copy(revision = "b".repeat(64))).versionState(false, true))
+    }
+
+    @Test
     fun concurrentRecordingsRemainSeparateAndSurfaceABothChangedConflict() {
         val recordedOnB = phoneBCopy.copy(updatedAtMillis = 40, sampleCount = 12)
         val recordedOnA = initialRemote.copy(revision = "b".repeat(64), updatedAt = 40, samples = 10)

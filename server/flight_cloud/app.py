@@ -93,7 +93,8 @@ def inspect_archive(file):
                 raise ValueError("Unsupported journal schema")
             photos = journal.get("photos", [])
             samples = journal.get("trip", {}).get("samples", [])
-            if not isinstance(photos, list) or not isinstance(samples, list) or len(photos) > 1000:
+            if (not isinstance(photos, list) or not isinstance(samples, list) or len(photos) > 1000
+                    or not isinstance(journal.get("battery", []), list)):
                 raise ValueError("Invalid journal")
             if samples and "track.gpx" not in names:
                 raise ValueError("Recorded journal requires GPX")
@@ -122,9 +123,26 @@ def append_existing_photos(incoming, previous_path, target):
     with zipfile.ZipFile(incoming) as new, zipfile.ZipFile(previous_path) as old:
         journal = load_json(new.read("journey.json"))
         previous = load_json(old.read("journey.json"))
-        if previous.get("trip", {}).get("samples") and not journal.get("trip", {}).get("samples"):
+        recorded = previous.get("trip", {}).get("samples", [])
+        samples = journal.get("trip", {}).get("samples", [])
+        if recorded and not samples:
             raise ApiError(409, "recorded_flight_cannot_become_plan")
+        # A current revision authorizes edits to the journal, not replacing the original
+        # measurements. Reopening on another phone may add fields (e.g. derived bearings).
+        if len(samples) < len(recorded):
+            raise ApiError(409, "recording_conflict")
+        for before, after in zip(recorded, samples):
+            if before == after:
+                continue
+            if (isinstance(before, dict) and isinstance(after, dict)
+                    and all(after.get(key) == value for key, value in before.items())):
+                continue
+            raise ApiError(409, "recording_conflict")
+        battery = previous.get("battery", [])
+        if battery and journal.get("battery", [])[:len(battery)] != battery:
+            raise ApiError(409, "recording_conflict")
         submitted = {photo["id"] for photo in journal.get("photos", [])}
+        originals = {photo["id"]: photo["storageName"] for photo in previous.get("photos", [])}
         combined = [(photo, new) for photo in journal.get("photos", [])]
         combined += [(photo, old) for photo in previous.get("photos", []) if photo["id"] not in submitted]
         if len(combined) > 1000:
@@ -141,12 +159,19 @@ def append_existing_photos(incoming, previous_path, target):
                 name = hashlib.sha256(photo["id"].encode()).hexdigest() + suffix
                 photo["storageName"] = name
                 journal["photos"].append(photo)
-                with archive.open(source) as src, output.open("photos/" + name, "w") as dst:
+                # Color and calibration edits are metadata; the original camera bytes are immutable.
+                original = originals.get(photo["id"]) if archive is new else None
+                compare = old.open("photos/" + original) if original else contextlib.nullcontext()
+                with compare as prior, archive.open(source) as src, output.open("photos/" + name, "w") as dst:
                     while chunk := src.read(65536):
+                        if prior and prior.read(len(chunk)) != chunk:
+                            raise ApiError(409, "photo_conflict")
                         total += len(chunk)
                         if total > MAX_UPLOAD:
                             raise ApiError(413, "archive_too_large")
                         dst.write(chunk)
+                    if prior and prior.read(1):
+                        raise ApiError(409, "photo_conflict")
             manifest = encode_json(journal)
             if len(manifest) > MAX_JSON:
                 raise ApiError(413, "archive_too_large")
@@ -268,8 +293,9 @@ class FlightCloud:
                     incoming.seek(0)
                     summary = inspect_archive(incoming)
                     revision = digest.hexdigest()
-                    self.require_edit(env, account)  # An expired upload cannot commit.
+                    self.require_edit(env, account)
                     with self.locked(account) as directory:
+                        self.require_edit(env, account)  # The lock wait may have outlasted the lease.
                         folder = directory / identifier
                         head_path = folder / "head.json"
                         previous = load_json(head_path.read_bytes()) if head_path.exists() else None
@@ -291,7 +317,6 @@ class FlightCloud:
                                     digest.update(chunk)
                                     incoming.write(chunk)
                                 revision = digest.hexdigest()
-                            self.require_edit(env, account)
                         folder.mkdir(exist_ok=True, mode=0o700)
                         archive_path = folder / (revision + ".zip")
                         if not archive_path.exists():
@@ -303,10 +328,14 @@ class FlightCloud:
                                         output.write(chunk)
                                     output.flush()
                                     os.fsync(output.fileno())
+                                # Check after ZIP merging and fsync, before publishing any bytes.
+                                self.require_edit(env, account)
                                 os.replace(temporary, archive_path)
                             finally:
                                 if os.path.exists(temporary):
                                     os.unlink(temporary)
+                        else:
+                            self.require_edit(env, account)
                         body = dict(summary, id=identifier, revision=revision, bytes=length,
                                     updatedAt=int(self.clock() * 1000))
                         atomic_json(head_path, body)

@@ -23,9 +23,12 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -40,7 +43,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicTextField
@@ -102,8 +104,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -336,12 +344,18 @@ fun FlightModeScreen(
 			}
 		}
 		val mapSample = state.snapshot?.sample
+		val mapPhotos = remember(state.photos, state.pendingPhotos) {
+			(state.photos + state.pendingPhotos).sortedWith(PHOTO_TIME_COMPARATOR)
+		}
 		FlightResumedEffect(
 			state.trip,
 			mapSample,
 			state.showTrackPoints,
-			state.photos,
-			state.pendingPhotos,
+			mapPhotos,
+			state.sessionMode,
+			state.plan.takeIf { state.sessionMode == FlightSessionMode.LIVE },
+			state.liveState.latest,
+			state.liveState.tracking.completedFlights,
 			state.page,
 			state.mapFollowing,
 			state.mapCenterLocked,
@@ -352,7 +366,7 @@ fun FlightModeScreen(
 				state.trip,
 				mapSample,
 				state.showTrackPoints,
-				(state.photos + state.pendingPhotos).sortedWith(PHOTO_TIME_COMPARATOR)
+				mapPhotos
 			)
 		}
 		FlightResumedEffect(state.page, state.terrainScene, state.terrainStatus.phase) {
@@ -395,7 +409,9 @@ fun FlightModeScreen(
 						{ onPageChange(FlightWorkspaceNavigation.libraryPage(state.sessionMode)) })
 					Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
 						Text(state.journeyName,color=FlightText,fontSize=11.sp,lineHeight=13.sp,maxLines=1, overflow=TextOverflow.Ellipsis)
-						FlightDateCaption(state)
+						Box(Modifier.heightIn(max = dimensionResource(R.dimen.ui_touch_target)).verticalScroll(rememberScrollState())) {
+							FlightDateCaption(state)
+						}
 					}
 					if(state.page != FlightPage.DETAIL) CompactAction(stringResource(R.string.flight_detail_title), FlightMuted,
 						{ onPageChange(FlightPage.DETAIL) })
@@ -405,7 +421,8 @@ fun FlightModeScreen(
 					recorder.error?.let { error ->
 						Text(stringResource(R.string.flight_live_recording_failed, error),
 							color=FlightWarning, fontSize=12.sp,
-							modifier=Modifier.fillMaxWidth().background(FlightPanelStrong).padding(6.dp))
+							modifier = Modifier.fillMaxWidth().background(FlightPanelStrong)
+								.heightIn(max = dimensionResource(R.dimen.ui_touch_target)).verticalScroll(rememberScrollState()).padding(6.dp))
 					}
 				}
 			}
@@ -621,7 +638,7 @@ private fun DuplicateJourneyWarning(
 		Column(
 			modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)
 				.background(FlightPanelStrong)
-				.border(2.dp, Color(0xFFFF5A52))
+				.border(2.dp, Color(0xFFFF5A52)).verticalScroll(rememberScrollState())
 		) {
 			Text(
 				text = stringResource(R.string.flight_mode_duplicate_gpx_title),
@@ -825,6 +842,31 @@ private fun PrepareScreen(
 	}
 }
 
+/** Use the space left by insets and workspace navigation, not the device orientation. */
+@Composable
+internal fun FlightCockpitPanes(
+	scene: @Composable ColumnScope.() -> Unit,
+	panelVisible: Boolean = true,
+	panelBackground: Color = FlightPanelStrong,
+	panel: @Composable ColumnScope.() -> Unit
+) {
+	BoxWithConstraints(Modifier.fillMaxSize()) {
+		val halfHeight = maxHeight / 2
+		// Each pane needs room for the map toolbar and the relief toggle.
+		if (flightCockpitSideBySide(maxWidth.value, maxHeight.value, dimensionResource(R.dimen.ui_touch_target).value)) {
+			Row(Modifier.fillMaxSize()) {
+				Column(Modifier.weight(1f).fillMaxHeight(), content = scene)
+				if (panelVisible) Column(Modifier.weight(1f).fillMaxHeight().background(panelBackground), content = panel)
+			}
+		} else {
+			Column(Modifier.fillMaxSize()) {
+				Column(Modifier.weight(1f).fillMaxWidth(), content = scene)
+				if (panelVisible) Column(Modifier.heightIn(max = halfHeight).fillMaxWidth().background(panelBackground), content = panel)
+			}
+		}
+	}
+}
+
 @Composable
 private fun MapScreen(
 	state: FlightUiState,
@@ -853,14 +895,15 @@ private fun MapScreen(
 	val altitudeProfile = rememberAltitudeProfile(state, includeFutureProfile)
 	var controlsVisible by rememberSaveable { mutableStateOf(true) }
 	var editRanges by remember { mutableStateOf(false) }
-	Column(Modifier.fillMaxSize()) {
+	FlightCockpitPanes(panelVisible = controlsVisible, scene = {
 		FlightTopBar(routeTitle(state), state.sessionMode, onClose, overlay = true)
 		FlightMapPanel(state, mapView, { onSetMapFollowing(false) }, onMapBounds,
 			modifier = Modifier.weight(1f).fillMaxWidth(), onFollow = { onSetMapFollowing(!state.mapFollowing) },
 			onLockCenter = { onSetMapCenterLocked(!state.mapCenterLocked) },
 			onSetHeadingLocked = onSetMapHeadingLocked,
 			controlsVisible = controlsVisible, onToggleControls = { controlsVisible = !controlsVisible })
-		if (controlsVisible) FlightBottomPanel(state, altitudeProfile, includeFutureProfile,
+	}) {
+		FlightBottomPanel(state, altitudeProfile, includeFutureProfile,
 			onIncludeFutureProfile, onSeekReplay, onSetReplayTimelineWindowFraction, onToggleReplay, onReturnLive) {
 			CompactAction(stringResource(R.string.flight_map_points_short),
 				if (state.showTrackPoints) FlightOrange else FlightMuted, { onShowTrackPoints(!state.showTrackPoints) })
@@ -877,12 +920,13 @@ private fun MapScreen(
 		confirmButton = { TextButton(onClick = { editRanges = false }) { Text(stringResource(R.string.shared_string_close)) } })
 }
 
-/** The same height, instruments, profile and timeline in Map and Window. */
+/** Shared instruments and replay controls in Map and Window. */
 @Composable
 private fun FlightBottomPanel(
 	state: FlightUiState, profile: FlightAltitudeProfile, includeFuture: Boolean,
 	onIncludeFuture: (Boolean) -> Unit, onSeek: (Float) -> Unit, onWindowFraction: (Float) -> Unit,
 	onToggle: () -> Unit, onReturnLive: () -> Unit, altitudeOverride: Float? = null,
+	accessories: @Composable () -> Unit = {},
 	actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
 ) {
 	val sample = state.snapshot?.sample
@@ -893,29 +937,33 @@ private fun FlightBottomPanel(
 		}.filter(Float::isFinite).distinct().sorted()
 	}
 	Column(Modifier.fillMaxWidth().background(FlightPanelStrong)) {
-		Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
-			CompactMetric(stringResource(R.string.flight_mode_altitude_short),
-				(altitudeOverride?.toDouble() ?: sample?.altitudeMeters)?.let(::formatFlightAltitude) ?: "—", Modifier.weight(1.2f))
-			CompactMetric(stringResource(R.string.flight_mode_speed_short),
-				sample?.speedMetersPerSecond?.takeIf(Float::isFinite)?.let { "%.0f km/h".format(it * 3.6f) } ?: "—", Modifier.weight(1f))
-			CompactMetric(stringResource(R.string.flight_live_bearing),
-				sample?.bearingDegrees?.takeIf(Float::isFinite)?.let { "%03d°".format(Math.floorMod(it.roundToInt(), 360)) } ?: "—", Modifier.weight(.7f))
-		}
-		if (state.sessionMode == FlightSessionMode.LIVE) FlightLiveFixNotice(state.liveState)
-		if (state.snapshot?.dataGap == true) Text(stringResource(R.string.flight_replay_estimated_position),
-			color = FlightWarning, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
-		Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically) {
-			Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-				actions()
-				if (state.sessionMode == FlightSessionMode.LIVE) AltitudeProfileSelector(includeFuture, onIncludeFuture)
+		// The scrubber owns vertical drag gestures for fine seeking; keep it outside the scroll area.
+		Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+			Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+				CompactMetric(stringResource(R.string.flight_mode_altitude_short),
+					(altitudeOverride?.toDouble() ?: sample?.altitudeMeters)?.let(::formatFlightAltitude) ?: "—", Modifier.weight(1.1f))
+				CompactMetric(stringResource(R.string.flight_mode_speed_short),
+					sample?.speedMetersPerSecond?.takeIf(Float::isFinite)?.let { "%.0f km/h".format(it * 3.6f) } ?: "—", Modifier.weight(1.2f))
+				CompactMetric(stringResource(R.string.flight_live_bearing),
+					sample?.bearingDegrees?.takeIf(Float::isFinite)?.let { "%03d°".format(Math.floorMod(it.roundToInt(), 360)) } ?: "—", Modifier.weight(.7f))
 			}
-			if (state.sessionMode == FlightSessionMode.LIVE) LiveTimelineAction(state, onReturnLive)
+			if (state.sessionMode == FlightSessionMode.LIVE) FlightLiveFixNotice(state.liveState)
+			if (state.snapshot?.dataGap == true) Text(stringResource(R.string.flight_replay_estimated_position),
+				color = FlightWarning, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 4.dp))
+			Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+				Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+					actions()
+					if (state.sessionMode == FlightSessionMode.LIVE) AltitudeProfileSelector(includeFuture, onIncludeFuture)
+				}
+				if (state.sessionMode == FlightSessionMode.LIVE) LiveTimelineAction(state, onReturnLive)
+			}
+			FlightProfileView(profile.profile, profile.gaps, profile.gapTrip,
+				progress = profile.progress(sample?.timestampMillis, state.replayProgress),
+				futureStartProgress = flightProfileFutureStart(profile.trip, state.liveState.latest?.timestampMillis),
+				flightSpans = state.flightSpans, pendingStartProgress = state.pendingFlightStartProgress,
+				photoProgress = photos, modifier = Modifier.fillMaxWidth().height(54.dp))
+			accessories()
 		}
-		FlightProfileView(profile.profile, profile.gaps, profile.gapTrip,
-			progress = profile.progress(sample?.timestampMillis, state.replayProgress),
-			futureStartProgress = flightProfileFutureStart(profile.trip, state.liveState.latest?.timestampMillis),
-			flightSpans = state.flightSpans, pendingStartProgress = state.pendingFlightStartProgress,
-			photoProgress = photos, modifier = Modifier.fillMaxWidth().height(54.dp))
 		if (!(state.liveTimeline ?: state.trip)?.samples.isNullOrEmpty())
 			ReplayBar(state.copy(trip = state.liveTimeline ?: state.trip), onSeek, onWindowFraction, onToggle)
 	}
@@ -930,12 +978,7 @@ private fun FlightRangeEditor(
 	onCancelStart: () -> Unit,
 	onRemoveSpan: (Int) -> Unit
 ) {
-	Row(
-		modifier = Modifier.fillMaxWidth().height(38.dp).background(FlightPanelStrong).border(1.dp, FlightLine)
-			.padding(horizontal = 7.dp, vertical = 4.dp),
-		verticalAlignment = Alignment.CenterVertically,
-		horizontalArrangement = Arrangement.spacedBy(5.dp)
-	) {
+	Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
 		Text(
 			text = if (state.flightSpans.isEmpty()) {
 				stringResource(R.string.flight_mode_no_flight_defined).uppercase()
@@ -946,25 +989,20 @@ private fun FlightRangeEditor(
 			},
 			color = if (state.flightSpans.isEmpty()) FlightMuted else FlightGreen,
 			fontSize = 12.sp,
-			fontWeight = FontWeight.Bold,
-			modifier = Modifier.weight(1f),
-			maxLines = 1
+			fontWeight = FontWeight.Bold
 		)
-		val firstVisibleSpan = (state.flightSpans.size - 3).coerceAtLeast(0)
-		for (index in firstVisibleSpan..state.flightSpans.lastIndex) {
-			Box(
-				Modifier.heightIn(min = 40.dp).border(1.dp, FlightLine).clickable { onRemoveSpan(index) }
-					.padding(horizontal = 7.dp),
-				contentAlignment = Alignment.Center
-			) {
-				Text(stringResource(R.string.flight_mode_flight_number_remove, index + 1), color = FlightBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-			}
+		val percent = (state.replayProgress * 100).roundToInt()
+		val pending = state.pendingFlightStartProgress != null
+		TextButton(onClick = if (pending) onMarkEnd else onMarkStart, modifier = Modifier.fillMaxWidth()) {
+			Text(stringResource(if (pending) R.string.flight_mode_mark_end else R.string.flight_mode_mark_start, percent))
 		}
-		if (state.pendingFlightStartProgress == null) {
-			CompactAction(stringResource(R.string.flight_mode_mark_start, (state.replayProgress * 100).roundToInt()).uppercase(), FlightOrange, onMarkStart)
-		} else {
-			CompactAction(stringResource(R.string.flight_mode_cancel).uppercase(), FlightMuted, onCancelStart)
-			CompactAction(stringResource(R.string.flight_mode_mark_end, (state.replayProgress * 100).roundToInt()).uppercase(), FlightOrange, onMarkEnd)
+		if (pending) TextButton(onClick = onCancelStart, modifier = Modifier.fillMaxWidth()) {
+			Text(stringResource(R.string.flight_mode_cancel), color = FlightMuted)
+		}
+		for (index in state.flightSpans.indices.reversed()) {
+			TextButton(onClick = { onRemoveSpan(index) }, modifier = Modifier.fillMaxWidth()) {
+				Text(stringResource(R.string.flight_mode_flight_number_remove, index + 1), color = FlightBlue)
+			}
 		}
 	}
 }
@@ -972,7 +1010,7 @@ private fun FlightRangeEditor(
 @Composable
 private fun CompactAction(text: String, color: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
 	Box(
-		modifier.heightIn(min = 40.dp).border(1.dp, color).clickable(onClick = onClick).padding(horizontal = 7.dp),
+		modifier.heightIn(min = dimensionResource(R.dimen.ui_touch_target)).border(1.dp, color).clickable(onClick = onClick).padding(horizontal = 7.dp),
 		contentAlignment = Alignment.Center
 	) {
 		Text(text, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -984,11 +1022,11 @@ private fun LiveTimelineAction(state: FlightUiState, onReturnLive: () -> Unit) {
 	val future = (state.snapshot?.sample?.timestampMillis ?: 0L) > (state.liveState.latest?.timestampMillis ?: Long.MAX_VALUE)
 	val label = if (!state.browsingLiveTimeline) stringResource(R.string.flight_mode_live)
 		else stringResource(if (future) R.string.flight_timeline_future_short else R.string.flight_timeline_past_short) + " · " + stringResource(R.string.flight_mode_live) + " ↩"
-	Box(Modifier.height(32.dp).widthIn(max = 148.dp).clickable(enabled = state.browsingLiveTimeline,
+	Box(Modifier.heightIn(min = dimensionResource(R.dimen.ui_touch_target)).widthIn(max = 148.dp).clickable(enabled = state.browsingLiveTimeline,
 		onClickLabel = stringResource(R.string.flight_return_live), onClick = onReturnLive).padding(horizontal = 8.dp),
 		contentAlignment = Alignment.Center) {
 		Text(label, color = if (state.browsingLiveTimeline) FlightBlue else FlightGreen,
-			fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+			fontSize = 11.sp, textAlign = TextAlign.Center)
 	}
 }
 
@@ -1045,9 +1083,21 @@ private fun WindowScreen(
 	}
     var sensorAiming by rememberSaveable(state.journeyId) { mutableStateOf(false) }
 	var controlsVisible by rememberSaveable { mutableStateOf(true) }
-	Column(Modifier.fillMaxSize().background(FlightBackground)) {
+	val accessories: @Composable () -> Unit = {
+		overlayPhoto?.let { photo ->
+			WindowPhotoOverlayControls(photo, state.windowPhotoOverlay, state.windowPlacement.verticalFieldOfViewDegrees(),
+				onSetPhotoOpacity, onSetGestureTarget, onResetPhotoTransform, onClearPhoto)
+		}
+		if (showTerrainDiagnostics) TerrainStatusOverlay(
+			status = state.terrainRendererRecovery.error?.let { state.terrainStatus.copy(phase = FlightTerrainPhase.ERROR, message = it) }
+				?: state.terrainStatus,
+			scene = state.terrainScene, sample = state.snapshot?.sample,
+			renderStats = state.terrainRenderStats, onRetry = onRetryTerrain
+		)
+		FlightStorageStatusStrip(state)
+	}
+	FlightCockpitPanes(panelVisible = controlsVisible, scene = {
 		FlightTopBar(stringResource(R.string.flight_mode_window), state.sessionMode, onClose)
-		if (controlsVisible) FlightStorageStatusStrip(state)
 		Box(Modifier.weight(1f).fillMaxWidth()) {
 			FlightWindowScene(
 				placement = state.windowPlacement,
@@ -1057,11 +1107,10 @@ private fun WindowScreen(
 				scene = state.terrainScene,
 				terrainStatus = state.terrainStatus,
 				rendererRecovery = state.terrainRendererRecovery,
-				terrainRenderStats = state.terrainRenderStats,
-				showTerrainDiagnostics = showTerrainDiagnostics,
 				altitudeOverrideMeters = state.windowAltitudeOverrideMeters,
 				shadingEnabled = state.plan.shadowsEnabled,
 				daylightOverride = daylightOverride,
+				onDaylightOverride = onDaylightOverride,
 				shadowIntensity = state.plan.shadowIntensity,
 				satelliteOpacity = state.satelliteOpacity,
 				satelliteQuality = state.plan.satelliteQuality,
@@ -1075,44 +1124,43 @@ private fun WindowScreen(
 				onTransformPhoto = onTransformPhoto,
 				onTransformLinkedView = { a, b, c, d -> sensorAiming = false; onTransformLinkedView(a, b, c, d) },
 				onInitializePhotoViewport = onInitializePhotoViewport,
-				onSetPhotoOpacity = onSetPhotoOpacity,
-				onSetGestureTarget = onSetGestureTarget,
-				onResetPhotoTransform = onResetPhotoTransform,
 				onRotatePhoto = onRotatePhoto,
-				onClearPhoto = onClearPhoto,
 				onSetShadowsEnabled = onSetShadowsEnabled,
 				onRetryTerrain = onRetryTerrain,
 				onRendererError = onTerrainRendererError,
 				onRenderStats = onTerrainRenderStats,
 				modifier = Modifier.fillMaxSize()
 			)
-			FlightDaylightButton(daylightOverride, onDaylightOverride, Modifier.align(Alignment.TopStart).padding(6.dp))
-            key(state.journeyId) {
-                FlightWindowMotionControls(state.windowLook, state.windowPlacement, state.snapshot?.sample?.bearingDegrees, sensorAiming, { sensorAiming = it },
-                    { target -> if (sensorAiming) onSetLook(target) },
-                    Modifier.align(Alignment.BottomStart).background(FlightHudPanel))
-            }
-			val toggleLabel = stringResource(if (controlsVisible) R.string.flight_controls_hide else R.string.flight_controls_show)
-			Text(if (controlsVisible) "⌄" else "⌃", color = FlightText, fontSize = 22.sp,
-				modifier = Modifier.align(Alignment.BottomEnd).size(40.dp).background(FlightHudPanel)
-					.clickable(onClickLabel = toggleLabel) { controlsVisible = !controlsVisible }.wrapContentSize())
+			Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+				key(state.journeyId) {
+					FlightWindowMotionControls(state.windowLook, state.windowPlacement, state.snapshot?.sample?.bearingDegrees,
+						sensorAiming, { sensorAiming = it }, { target -> if (sensorAiming) onSetLook(target) },
+						Modifier.weight(1f).horizontalScroll(rememberScrollState()).background(FlightHudPanel))
+				}
+				Box(Modifier.background(FlightHudPanel)) {
+					MapControl(R.drawable.ic_action_arrow_down_16,
+						stringResource(if (controlsVisible) R.string.flight_controls_hide else R.string.flight_controls_show),
+						rotation = if (controlsVisible) 0f else 180f) { controlsVisible = !controlsVisible }
+				}
+			}
 		}
-		if (controlsVisible) {
+	}) {
 		if (panel == WindowPanel.VIEW) WindowPanelSelector(panel = panel, onSelect = { panel = it })
 		when (panel) {
 			WindowPanel.FLIGHT -> FlightBottomPanel(state, altitudeProfile, includeFutureProfile,
 				onIncludeFutureProfile, onSeekReplay, onSetReplayTimelineWindowFraction, onToggleReplay, onReturnLive,
-				altitudeOverride = state.windowAltitudeOverrideMeters) {
+				altitudeOverride = state.windowAltitudeOverrideMeters, accessories = accessories) {
 				WindowPanelSelector(panel = panel, onSelect = { panel = it })
 			}
 			WindowPanel.VIEW -> {
-				LazyColumn(Modifier.fillMaxWidth().height(258.dp)) {
+				LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
 					item {
 						CompactToggleRow(stringResource(R.string.flight_terrain_diagnostics), showTerrainDiagnostics) {
 							showTerrainDiagnostics = it
 						}
 					}
                     item { FlightPrecisionSelector(state.plan, onUpdatePlan, advancedPrecision, { advancedPrecision = it }) }
+					item { accessories() }
                     if (advancedPrecision) {
 					item {
 						SatelliteQualitySelector(
@@ -1169,7 +1217,6 @@ private fun WindowScreen(
 				}
 			}
 		}
-		}
 	}
 }
 
@@ -1177,7 +1224,7 @@ private fun WindowScreen(
 private fun WindowPanelSelector(panel: WindowPanel, onSelect: (WindowPanel) -> Unit) {
 	var expanded by remember { mutableStateOf(false) }
 	Box {
-		TextButton(onClick = { expanded = true }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 6.dp)) {
+		TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
 			Text(stringResource(if (panel == WindowPanel.FLIGHT) R.string.flight_mode_route_replay else R.string.flight_mode_display) + " ▾", fontSize = 11.sp)
 		}
 		DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -1191,8 +1238,8 @@ private fun WindowPanelSelector(panel: WindowPanel, onSelect: (WindowPanel) -> U
 @Composable
 private fun CompactMetric(label: String, value: String, modifier: Modifier) {
 	Column(modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center) {
-		Text(label, color = FlightMuted, fontSize = 9.sp, maxLines = 1)
-		Text(value, color = FlightText, fontSize = 14.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+		Text(label, color = FlightMuted, fontSize = 10.sp, lineHeight = 12.sp)
+		Text(value, color = FlightText, fontSize = 14.sp, lineHeight = 18.sp, fontFamily = FontFamily.Monospace)
 	}
 }
 
@@ -2142,7 +2189,7 @@ private fun FlightTopBar(title: String, mode: FlightSessionMode, onClose: () -> 
 		verticalAlignment = Alignment.CenterVertically
 	) {
 		Box(
-			modifier = Modifier.size(38.dp).clickable(onClick = onClose),
+			modifier = Modifier.size(dimensionResource(R.dimen.ui_touch_target)).clickable(onClick = onClose),
 			contentAlignment = Alignment.Center
 		) {
 			androidx.compose.material3.Icon(
@@ -2210,35 +2257,51 @@ private fun ReplayBar(
 		else -> "${(trip?.samples?.lastIndex?.times(windowFraction) ?: 0f).roundToInt().coerceAtLeast(1)} pts"
 	}
 
-	Row(
-		modifier = Modifier.fillMaxWidth().height(48.dp).background(FlightPanelStrong)
-			.border(1.dp, FlightLine).padding(horizontal = 5.dp),
-		verticalAlignment = Alignment.CenterVertically
-	) {
-		Box(
-			Modifier.size(28.dp).background(FlightOrange).clickable(onClick = onToggle),
-			contentAlignment = Alignment.Center
-		) {
-			Text(if (state.replayPlaying) "Ⅱ" else "▶", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+	val target = dimensionResource(R.dimen.ui_touch_target)
+	Column(Modifier.fillMaxWidth().background(FlightPanelStrong).border(1.dp, FlightLine).padding(horizontal = 5.dp)) {
+		Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+			val playLabel = stringResource(if (state.replayPlaying) R.string.shared_string_pause else R.string.recording_context_menu_play)
+			Box(
+				Modifier.size(target).background(FlightOrange).semantics { contentDescription = playLabel }.clickable(onClick = onToggle),
+				contentAlignment = Alignment.Center
+			) {
+				Text(if (state.replayPlaying) "Ⅱ" else "▶", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+			}
+			ReplayStepButton("−$stepLabel") {
+				onSeek(stepFlightReplayProgress(trip, state.replayProgress, -stepMillis))
+			}
+			ReplayStepButton("+$stepLabel") {
+				onSeek(stepFlightReplayProgress(trip, state.replayProgress, stepMillis))
+			}
+			Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+				Text(
+					sample?.timestampMillis?.takeIf { it > 0 }?.let(::formatClock) ?: "point ${sample?.index?.plus(1) ?: 0}",
+					color = FlightText, fontSize = 12.sp, lineHeight = 14.sp
+				)
+				Text("${(state.replayProgress * 100).toInt()} %", color = FlightBlue, fontSize = 12.sp, lineHeight = 14.sp)
+			}
 		}
-		ReplayStepButton("−$stepLabel") {
-			onSeek(stepFlightReplayProgress(trip, state.replayProgress, -stepMillis))
-		}
-		Column(
-			modifier = Modifier.weight(1f).padding(horizontal = 5.dp),
-			verticalArrangement = Arrangement.Center
-		) {
-			Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-				Text(windowLabel, color = FlightMuted, fontSize = 11.sp, maxLines = 1)
+		Column(Modifier.fillMaxWidth().padding(horizontal = 5.dp)) {
+			Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+				horizontalArrangement = Arrangement.SpaceBetween) {
+				Text(windowLabel, color = FlightMuted, fontSize = 11.sp, lineHeight = 14.sp,
+					modifier = Modifier.padding(end = 6.dp))
 				Text(
 					if (activeFineScrubDivisor > 1f) "précision ×${activeFineScrubDivisor.toInt()}" else "pincer · glisser ↑ = fin",
 					color = if (activeFineScrubDivisor > 1f) FlightOrange else FlightMuted,
-					fontSize = 11.sp,
-					maxLines = 1
+					fontSize = 11.sp, lineHeight = 14.sp
 				)
 			}
+			val timelineLabel = stringResource(R.string.flight_mode_route_replay)
 			Canvas(
-				modifier = Modifier.fillMaxWidth().height(32.dp).pointerInput(Unit) {
+				modifier = Modifier.fillMaxWidth().height(target).semantics {
+					contentDescription = timelineLabel
+					progressBarRangeInfo = ProgressBarRangeInfo(state.replayProgress, 0f..1f)
+					setProgress { value ->
+						onSeek(value.coerceIn(0f, 1f))
+						true
+					}
+				}.pointerInput(Unit) {
 					awaitEachGesture {
 						val down = awaitFirstDown(requireUnconsumed = false)
 						var gestureProgress = currentProgress.value
@@ -2335,7 +2398,7 @@ private fun ReplayBar(
 					center = Offset(state.replayProgress * size.width, overviewTop + overviewHeight / 2f)
 				)
 
-				val mainY = 19.dp.toPx().coerceAtMost(size.height - 4.dp.toPx())
+				val mainY = (overviewTapHeightPx + size.height) / 2f
 				drawLine(FlightLine, Offset(0f, mainY), Offset(size.width, mainY), 5.dp.toPx(), StrokeCap.Round)
 				for (index in 0..8) {
 					val x = size.width * index / 8f
@@ -2370,25 +2433,14 @@ private fun ReplayBar(
 					Size(cursorWidth, size.height - 10.dp.toPx()), CornerRadius(1.dp.toPx()))
 			}
 		}
-		ReplayStepButton("+$stepLabel") {
-			onSeek(stepFlightReplayProgress(trip, state.replayProgress, stepMillis))
-		}
-		Column(Modifier.widthIn(min = 54.dp), horizontalAlignment = Alignment.End) {
-			Text(
-				sample?.timestampMillis?.takeIf { it > 0 }?.let(::formatClock) ?: "point ${sample?.index?.plus(1) ?: 0}",
-				color = FlightText,
-				fontSize = 12.sp,
-				maxLines = 1
-			)
-			Text("${(state.replayProgress * 100).toInt()} %", color = FlightBlue, fontSize = 12.sp)
-		}
 	}
 }
 
 @Composable
 private fun ReplayStepButton(text: String, onClick: () -> Unit) {
 	Box(
-		Modifier.padding(start = 3.dp).widthIn(min = 48.dp).height(44.dp).clickable(onClick = onClick).padding(horizontal = 4.dp),
+		Modifier.padding(start = 3.dp).widthIn(min = 48.dp).heightIn(min = dimensionResource(R.dimen.ui_touch_target))
+			.clickable(onClick = onClick).padding(horizontal = 4.dp),
 		contentAlignment = Alignment.Center
 	) {
 		Text(text, color = FlightBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -2689,7 +2741,7 @@ private fun TerrainPreloadStatus(status: FlightTerrainStatus) {
 @Composable
 private fun FlatButton(text: String, modifier: Modifier, accent: Boolean, onClick: () -> Unit) {
 	Box(
-		modifier = modifier.height(45.dp)
+		modifier = modifier.heightIn(min = dimensionResource(R.dimen.ui_touch_target))
 			.background(if (accent) FlightOrange else Color.Transparent)
 			.border(1.dp, if (accent) FlightOrange else FlightLine)
 			.clickable(onClick = onClick),
@@ -2842,10 +2894,10 @@ internal fun FlightWindowScene(
 	scene: FlightTerrainScene?,
 	terrainStatus: FlightTerrainStatus,
 	rendererRecovery: FlightRendererRecovery,
-	terrainRenderStats: FlightTerrainRenderStats,
 	altitudeOverrideMeters: Float?,
 	shadingEnabled: Boolean,
 	daylightOverride: Boolean,
+	onDaylightOverride: (Boolean) -> Unit,
 	shadowIntensity: Float,
 	satelliteOpacity: Float,
 	satelliteQuality: FlightSatelliteQuality,
@@ -2859,16 +2911,11 @@ internal fun FlightWindowScene(
 	onTransformPhoto: (Float, Float, Float) -> Unit,
 	onTransformLinkedView: (Float, Float, Float, Float) -> Unit,
 	onInitializePhotoViewport: (String, Float) -> Unit,
-	onSetPhotoOpacity: (Float) -> Unit,
-	onSetGestureTarget: (FlightWindowGestureTarget) -> Unit,
-	onResetPhotoTransform: () -> Unit,
 	onRotatePhoto: (String, Float) -> Unit,
-	onClearPhoto: () -> Unit,
 	onSetShadowsEnabled: (Boolean) -> Unit,
 	onRetryTerrain: () -> Unit,
 	onRendererError: (String) -> Unit,
 	onRenderStats: (FlightTerrainRenderStats) -> Unit,
-	showTerrainDiagnostics: Boolean = false,
 	gesturesOnly: Boolean = false,
 	modifier: Modifier = Modifier,
 	pointing: FlightPointingState? = null,
@@ -2885,7 +2932,6 @@ internal fun FlightWindowScene(
 	var sceneAspectRatio by remember { mutableStateOf(0f) }
 	val activePhoto = photo?.takeIf { photoOverlay.photoId == it.id }
 	val latestActivePhotoId by rememberUpdatedState(activePhoto?.id)
-	val photoOverlayVisible = activePhoto != null
 	val spatialPhotoPose = activePhoto?.windowAlignment?.spatialPose
 	LaunchedEffect(activePhoto?.id, spatialPhotoPose, sceneAspectRatio) {
 		if (activePhoto != null && spatialPhotoPose != null &&
@@ -2909,11 +2955,11 @@ internal fun FlightWindowScene(
 			).clamped()
 		}
 	}
-	Box(
-		modifier = modifier.background(FlightBackground)
-			.onSizeChanged { size ->
-				sceneAspectRatio = size.width.toFloat() / size.height.coerceAtLeast(1)
-			}
+	Box(modifier.background(FlightBackground).onSizeChanged { size ->
+		sceneAspectRatio = size.width.toFloat() / size.height.coerceAtLeast(1)
+	}) {
+		// The zero-slop scene gesture detector must not intercept drags in the scrolling toolbar.
+		val sceneGestures = Modifier.fillMaxSize()
 			.pointerInput(onTerrainTap != null) {
 				detectFineFlightTransforms(onTap = if (onTerrainTap != null) { at ->
 					latestTerrainTap?.invoke(Offset(at.x / size.width.coerceAtLeast(1), at.y / size.height.coerceAtLeast(1)))
@@ -2954,7 +3000,6 @@ internal fun FlightWindowScene(
 					}
 				}
 			}
-	) {
 		FlightTerrainSurface(
 			rendererRevision = rendererRecovery.revision,
 			scene = scene,
@@ -2977,6 +3022,7 @@ internal fun FlightWindowScene(
 			modifier = Modifier.fillMaxSize(),
 			onPickingFrame = pointing?.let { it::acceptFrame }
 		)
+		Box(sceneGestures)
 		if (pointing != null) FlightTerrainPointingOverlay(pointing, Modifier.fillMaxSize())
 		if (showSatelliteQualityOverlay) {
 			SatelliteQualityLegend(
@@ -3008,22 +3054,20 @@ internal fun FlightWindowScene(
 		}
 		FlightCompassOverlay(placement, look, sample, altitudeOverrideMeters, Modifier.fillMaxSize())
 		FlightAircraftForwardOverlay(placement, look, sample, Modifier.fillMaxSize())
-		if (!gesturesOnly) WindowQuickControls(
-			placement = placement,
-			look = look,
-			shadowsEnabled = shadingEnabled,
-			onSetSide = onSetSide,
-			onRecenter = onRecenterLook,
-			onSetShadowsEnabled = onSetShadowsEnabled,
-			modifier = Modifier.align(Alignment.TopCenter).padding(top = 7.dp)
-		)
-		if (sample != null && !gesturesOnly) {
-			AndroidView(
-				modifier = Modifier
-					.align(Alignment.TopEnd)
-					.padding(top = 6.dp, end = 7.dp)
-					.fillMaxWidth(0.22f)
-					.aspectRatio(1f),
+		if (!gesturesOnly) Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(6.dp)) {
+			WindowQuickControls(
+				placement = placement,
+				look = look,
+				shadowsEnabled = shadingEnabled,
+				onSetSide = onSetSide,
+				onRecenter = onRecenterLook,
+				onSetShadowsEnabled = onSetShadowsEnabled,
+				daylightOverride = daylightOverride,
+				onDaylightOverride = onDaylightOverride,
+				modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+			)
+			if (sample != null) AndroidView(
+				modifier = Modifier.size(dimensionResource(R.dimen.ui_touch_target) * 2),
 				factory = { context -> FlightWindowOverviewView(context) },
 				update = { overview ->
 					overview.update(
@@ -3038,27 +3082,6 @@ internal fun FlightWindowScene(
 				}
 			)
 		}
-		activePhoto?.let { overlayPhoto ->
-			WindowPhotoOverlayControls(
-				photo = overlayPhoto,
-				overlay = photoOverlay,
-				viewVerticalFovDegrees = placement.verticalFieldOfViewDegrees(),
-				onSetOpacity = onSetPhotoOpacity,
-				onSetGestureTarget = onSetGestureTarget,
-				onResetTransform = onResetPhotoTransform,
-				onClose = onClearPhoto,
-				modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)
-			)
-		}
-		if (showTerrainDiagnostics) TerrainStatusOverlay(
-			status = rendererRecovery.error?.let { terrainStatus.copy(phase = FlightTerrainPhase.ERROR, message = it) } ?: terrainStatus,
-			scene = scene,
-			sample = sample,
-			renderStats = terrainRenderStats,
-			onRetry = onRetryTerrain,
-			modifier = Modifier.align(Alignment.BottomCenter)
-				.padding(bottom = if (photoOverlayVisible) 128.dp else 18.dp)
-		)
 	}
 }
 
@@ -3070,8 +3093,11 @@ private fun WindowQuickControls(
 	onSetSide: (FlightCabinSide) -> Unit,
 	onRecenter: () -> Unit,
 	onSetShadowsEnabled: (Boolean) -> Unit,
+	daylightOverride: Boolean,
+	onDaylightOverride: (Boolean) -> Unit,
 	modifier: Modifier = Modifier
 ) {
+	val target = dimensionResource(R.dimen.ui_touch_target)
 	Row(
 		modifier.background(Color(0xD90A0F13)).border(1.dp, FlightLine).padding(3.dp),
 		horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -3082,7 +3108,7 @@ private fun WindowQuickControls(
 			FlightCabinSide.RIGHT to stringResource(R.string.flight_mode_side_right_short).uppercase()
 		).forEach { (side, label) ->
 			Box(
-				Modifier.height(29.dp).width(48.dp)
+				Modifier.heightIn(min = target).widthIn(min = target)
 					.background(if (placement.side == side) FlightOrange else Color.Transparent)
 					.border(1.dp, if (placement.side == side) FlightOrange else FlightLine)
 					.clickable { onSetSide(side) },
@@ -3092,20 +3118,22 @@ private fun WindowQuickControls(
 			}
 		}
 		Box(
-			Modifier.height(29.dp).border(1.dp, if (look == FlightWindowLook()) FlightLine else FlightBlue)
+			Modifier.heightIn(min = target).border(1.dp, if (look == FlightWindowLook()) FlightLine else FlightBlue)
 				.clickable(onClick = onRecenter).padding(horizontal = 8.dp),
 			contentAlignment = Alignment.Center
 		) {
 			Text(stringResource(R.string.flight_mode_recenter_short).uppercase(), color = if (look == FlightWindowLook()) FlightMuted else FlightBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
 		}
+		val shadowsLabel = stringResource(R.string.flight_mode_sun_shadows)
 		Box(
-			Modifier.size(29.dp)
+			Modifier.size(target).semantics { contentDescription = shadowsLabel }
 				.border(1.dp, if (shadowsEnabled) FlightOrange else FlightLine)
 				.clickable { onSetShadowsEnabled(!shadowsEnabled) },
 			contentAlignment = Alignment.Center
 		) {
 			Text("☀", color = if (shadowsEnabled) FlightOrange else FlightMuted, fontSize = 14.sp)
 		}
+		FlightDaylightButton(daylightOverride, onDaylightOverride, Modifier)
 	}
 }
 
@@ -3116,6 +3144,7 @@ internal fun photoColorFilter(adjustments: FlightPhotoImageAdjustments): ColorFi
 	}
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WindowPhotoOverlayControls(
 	photo: FlightPhotoAttachment,
@@ -3125,44 +3154,32 @@ private fun WindowPhotoOverlayControls(
 	onSetGestureTarget: (FlightWindowGestureTarget) -> Unit,
 	onResetTransform: () -> Unit,
 	onClose: () -> Unit,
-	modifier: Modifier = Modifier
 ) {
+	val targetSize = dimensionResource(R.dimen.ui_touch_target)
 	Column(
-		modifier.fillMaxWidth(0.96f).background(Color(0xE611181E)).border(1.dp, FlightLine)
+		Modifier.fillMaxWidth().background(FlightPanelStrong).border(1.dp, FlightLine)
 			.padding(horizontal = 6.dp, vertical = 3.dp)
 	) {
 		Row(verticalAlignment = Alignment.CenterVertically) {
-			Text(
-				photo.fileName,
-				color = FlightText,
-				fontSize = 12.sp,
-				maxLines = 1,
-				overflow = TextOverflow.Ellipsis,
-				modifier = Modifier.weight(1f)
-			)
-			Text(
-				text = photo.cameraVerticalFieldOfViewDegrees?.let { photoFov ->
-					stringResource(R.string.flight_mode_photo_fov_pair, viewVerticalFovDegrees, photoFov)
-				} ?: stringResource(R.string.flight_mode_photo_fov_view_only, viewVerticalFovDegrees),
-				color = FlightBlue,
-				fontSize = 11.sp,
-				maxLines = 1,
-				modifier = Modifier.padding(horizontal = 4.dp)
-			)
-			Text(
-				stringResource(R.string.flight_mode_photo_overlay_close).uppercase(),
-				color = FlightMuted,
-				fontSize = 12.sp,
-				fontWeight = FontWeight.Bold,
-				modifier = Modifier.clickable(onClick = onClose).padding(horizontal = 5.dp, vertical = 3.dp)
-			)
+			Column(Modifier.weight(1f)) {
+				Text(photo.fileName, color = FlightText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+				Text(
+					text = photo.cameraVerticalFieldOfViewDegrees?.let { photoFov ->
+						stringResource(R.string.flight_mode_photo_fov_pair, viewVerticalFovDegrees, photoFov)
+					} ?: stringResource(R.string.flight_mode_photo_fov_view_only, viewVerticalFovDegrees),
+					color = FlightBlue, fontSize = 11.sp
+				)
+			}
+			TextButton(onClick = onClose) { Text(stringResource(R.string.flight_mode_photo_overlay_close)) }
 		}
-		Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically) {
-			Text(stringResource(R.string.flight_mode_photo_opacity).uppercase(), color = FlightBlue, fontSize = 11.sp, modifier = Modifier.width(48.dp))
-			Slider(value = overlay.opacity, onValueChange = onSetOpacity, modifier = Modifier.weight(1f).height(24.dp))
-			Text("${(overlay.opacity * 100).roundToInt()} %", color = FlightText, fontSize = 12.sp, modifier = Modifier.width(34.dp), textAlign = TextAlign.End)
+		Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+			val opacity = stringResource(R.string.flight_mode_photo_opacity)
+			Text(opacity, color = FlightBlue, fontSize = 11.sp)
+			Slider(value = overlay.opacity, onValueChange = onSetOpacity,
+				modifier = Modifier.weight(1f).semantics { contentDescription = opacity })
+			Text("${(overlay.opacity * 100).roundToInt()} %", color = FlightText, fontSize = 12.sp)
 		}
-		Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+		FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
 			listOf(
 				FlightWindowGestureTarget.VIEW to stringResource(R.string.flight_mode_gesture_view),
 				FlightWindowGestureTarget.PHOTO to stringResource(R.string.flight_mode_gesture_photo),
@@ -3170,17 +3187,17 @@ private fun WindowPhotoOverlayControls(
 			).forEach { (target, label) ->
 				val selected = overlay.gestureTarget == target
 				Box(
-					Modifier.weight(1f).height(24.dp)
+					Modifier.heightIn(min = targetSize)
 						.background(if (selected) FlightBlue.copy(alpha = 0.16f) else Color.Transparent)
 						.border(1.dp, if (selected) FlightBlue else FlightLine)
-						.clickable { onSetGestureTarget(target) },
+						.clickable { onSetGestureTarget(target) }.padding(horizontal = 6.dp),
 					contentAlignment = Alignment.Center
 				) {
 					Text(label.uppercase(), color = if (selected) FlightBlue else FlightMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
 				}
 			}
 			Box(
-				Modifier.height(24.dp).border(1.dp, FlightLine).clickable(onClick = onResetTransform)
+				Modifier.heightIn(min = targetSize).border(1.dp, FlightLine).clickable(onClick = onResetTransform)
 					.padding(horizontal = 7.dp),
 				contentAlignment = Alignment.Center
 			) {
@@ -3214,7 +3231,7 @@ internal fun FlightPhotoAdjustmentControls(
 			secondValue = adjustments.tint,
 			onSecondChange = { onSetImageAdjustments(adjustments.copy(tint = it)) }
 		)
-		Row(Modifier.fillMaxWidth().height(24.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+		Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
 			CompactPhotoAdjustment(
 				label = stringResource(R.string.flight_photo_adjust_saturation),
 				value = adjustments.saturation,
@@ -3222,7 +3239,7 @@ internal fun FlightPhotoAdjustmentControls(
 				modifier = Modifier.weight(1f)
 			)
 			Box(
-				Modifier.weight(1f).fillMaxHeight().border(1.dp, FlightLine)
+				Modifier.weight(1f).heightIn(min = dimensionResource(R.dimen.ui_touch_target)).border(1.dp, FlightLine)
 					.clickable { onSetImageAdjustments(FlightPhotoImageAdjustments()) },
 				contentAlignment = Alignment.Center
 			) {
@@ -3241,7 +3258,7 @@ private fun PhotoAdjustmentRow(
 	secondValue: Float,
 	onSecondChange: (Float) -> Unit
 ) {
-	Row(Modifier.fillMaxWidth().height(24.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+	Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
 		CompactPhotoAdjustment(firstLabel, firstValue, onFirstChange, Modifier.weight(1f))
 		CompactPhotoAdjustment(secondLabel, secondValue, onSecondChange, Modifier.weight(1f))
 	}
@@ -3254,21 +3271,17 @@ private fun CompactPhotoAdjustment(
 	onChange: (Float) -> Unit,
 	modifier: Modifier = Modifier
 ) {
-	Row(modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
-		Text(label, color = FlightBlue, fontSize = 6.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(34.dp))
+	Column(modifier) {
+		Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+			Text(label, color = FlightBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+			Text("%+d".format((value.coerceIn(-1f, 1f) * 100).roundToInt()),
+				color = FlightText, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+		}
 		Slider(
 			value = value.coerceIn(-1f, 1f),
 			onValueChange = onChange,
 			valueRange = -1f..1f,
-			modifier = Modifier.weight(1f).height(20.dp)
-		)
-		Text(
-			"%+d".format((value.coerceIn(-1f, 1f) * 100).roundToInt()),
-			color = FlightText,
-			fontSize = 11.sp,
-			fontFamily = FontFamily.Monospace,
-			textAlign = TextAlign.End,
-			modifier = Modifier.width(29.dp)
+			modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }
 		)
 	}
 }
@@ -3541,10 +3554,10 @@ private fun AltitudeOverrideControls(
 		}
 		if (overrideAltitudeMeters != null) {
 			Row(
-				Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 10.dp),
+				Modifier.fillMaxWidth().padding(horizontal = 10.dp),
 				verticalAlignment = Alignment.CenterVertically
 			) {
-				Text("−500 m", color = FlightMuted, fontSize = 12.sp, modifier = Modifier.width(44.dp))
+				Text("−500 m", color = FlightMuted, fontSize = 12.sp)
 				Slider(
 					value = overrideAltitudeMeters,
 					onValueChange = onSetOverride,
@@ -3552,7 +3565,7 @@ private fun AltitudeOverrideControls(
 					steps = 154,
 					modifier = Modifier.weight(1f)
 				)
-				Text("15 km", color = FlightMuted, fontSize = 12.sp, modifier = Modifier.width(40.dp), textAlign = TextAlign.End)
+				Text("15 km", color = FlightMuted, fontSize = 12.sp)
 			}
 		}
 	}
@@ -3567,7 +3580,7 @@ private fun WindowSunControls(
 ) {
 	Column(Modifier.fillMaxWidth().background(FlightPanelStrong).border(1.dp, FlightLine)) {
 		Row(
-			Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 10.dp),
+			Modifier.fillMaxWidth().padding(horizontal = 10.dp),
 			verticalAlignment = Alignment.CenterVertically
 		) {
 			Text(
@@ -3581,12 +3594,12 @@ private fun WindowSunControls(
 		}
 		if (enabled) {
 			Row(
-				Modifier.fillMaxWidth().height(30.dp).padding(horizontal = 10.dp),
+				Modifier.fillMaxWidth().padding(horizontal = 10.dp),
 				verticalAlignment = Alignment.CenterVertically
 			) {
-				Text(stringResource(R.string.flight_mode_shadow_intensity), color = FlightMuted, fontSize = 12.sp, modifier = Modifier.width(56.dp))
-				Slider(value = intensity.coerceIn(0f, 1f), onValueChange = onSetIntensity, modifier = Modifier.weight(1f).height(26.dp))
-				Text("${(intensity * 100).roundToInt()} %", color = FlightText, fontSize = 12.sp, modifier = Modifier.width(36.dp), textAlign = TextAlign.End)
+				Text(stringResource(R.string.flight_mode_shadow_intensity), color = FlightMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+				Slider(value = intensity.coerceIn(0f, 1f), onValueChange = onSetIntensity, modifier = Modifier.weight(2f))
+				Text("${(intensity * 100).roundToInt()} %", color = FlightText, fontSize = 12.sp)
 			}
 		}
 	}
@@ -3612,22 +3625,22 @@ private fun WindowViewControls(
 			Text(stringResource(R.string.flight_mode_adjust).uppercase(), color = FlightBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
 		}
 		Box(Modifier.fillMaxWidth().height(1.dp).padding(start = 12.dp).background(FlightLine))
-		Row(Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-			Text(stringResource(R.string.flight_mode_zoom).uppercase(), color = FlightMuted, fontSize = 12.sp, modifier = Modifier.width(48.dp))
+		Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+			Text(stringResource(R.string.flight_mode_zoom).uppercase(), color = FlightMuted, fontSize = 12.sp)
 			Slider(
 				value = kotlin.math.ln(placement.zoom),
 				onValueChange = { onSetZoom(kotlin.math.exp(it)) },
 				valueRange = kotlin.math.ln(FlightWindowPlacement.MIN_ZOOM)..kotlin.math.ln(FlightWindowPlacement.MAX_ZOOM),
 				modifier = Modifier.weight(1f)
 			)
-			Text("×%.1f".format(placement.zoom), color = FlightText, fontSize = 11.sp, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
+			Text("×%.1f".format(placement.zoom), color = FlightText, fontSize = 11.sp)
 		}
 		Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
 			Text(stringResource(R.string.flight_mode_transparent_cabin), color = FlightText, fontSize = 10.sp, modifier = Modifier.weight(1f))
 			Switch(checked = placement.cabinTransparent, onCheckedChange = onSetCabinTransparent)
 		}
 		Row(
-			Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 10.dp),
+			Modifier.fillMaxWidth().padding(horizontal = 10.dp),
 			verticalAlignment = Alignment.CenterVertically
 		) {
 			Text(stringResource(R.string.flight_mode_hide_cabin), color = FlightText, fontSize = 11.sp, modifier = Modifier.weight(1f))

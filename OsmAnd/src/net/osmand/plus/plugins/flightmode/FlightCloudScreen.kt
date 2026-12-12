@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +48,10 @@ internal fun FlightCloudScreen(
     var cancelConfirmation by remember { mutableStateOf(false) }
     var removeConfirmation by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
-    LaunchedEffect(Unit) { controller.refresh() }
+    LaunchedEffect(controller, initialSettings) {
+        // Editing a broken connection should not wait for another request to the old server.
+        if (!initialSettings) controller.refreshIfStale()
+    }
     FlightResumedEffect(Unit) {
         while (true) {
             delay(1000)
@@ -191,15 +196,21 @@ internal fun FlightCloudScreen(
                             settings = false
                         }
                     }
-                controller.upload != null ->
-                    CloudUploadSelection(controller, controller.upload!!, remaining > 0)
+                controller.upload != null -> {
+                    val upload = controller.upload!!
+                    val recording = state.activeRecording.running &&
+                        state.activeRecording.journeyId == upload.journey.id
+                    val dirty = state.journeyId == upload.journey.id &&
+                        (state.journeyDirty || state.savingJourney || state.pendingPhotos.isNotEmpty())
+                    CloudUploadSelection(controller, upload, remaining > 0, recording, dirty)
+                }
                 else -> {
-                    if (
-                        state.journeyDirty &&
-                            (selectedKey == null || selectedKey == "local:${state.journeyId}")
-                    ) {
+                    val includesCurrent = selectedKey == null || selectedKey == "local:${state.journeyId}"
+                    if (includesCurrent && state.pendingPhotos.isNotEmpty()) {
+                        CloudHint(R.string.flight_local_pending_photos)
+                    } else if (includesCurrent && state.journeyDirty) {
                         CloudHint(R.string.flight_cloud_save_first)
-                        TextButton(onClick = onSave, enabled = !state.savingJourney) {
+                        TextButton(onClick = onSave, enabled = !state.savingJourney && !controller.busy) {
                             Text(stringResource(R.string.flight_local_retry_save))
                         }
                     }
@@ -250,17 +261,8 @@ internal fun FlightCloudScreen(
                                 )
                                 .filter {
                                     (selectedKey == null || it.key == selectedKey) &&
-                                        (selectedKey != null ||
-                                            category == 0 ||
-                                            ((it.local?.sampleCount ?: it.remote!!.samples) == 0) ==
-                                                (category == 1)) &&
-                                        (selectedKey != null ||
-                                            filter == 0 ||
-                                            (filter == 1 && it.local != null) ||
-                                            (filter == 2 && it.remote != null))
-                                }
-                                .sortedByDescending {
-                                    it.local?.updatedAtMillis ?: it.remote!!.updatedAt
+                                        (selectedKey != null || category == 0 || it.isPlan() == (category == 1)) &&
+                                        (selectedKey != null || it.matchesLocation(filter))
                                 }
                         }
                     LazyColumn(Modifier.weight(1f)) {
@@ -273,12 +275,12 @@ internal fun FlightCloudScreen(
                                 )
                             }
                         items(rows, key = { it.key }) { row ->
-                            val dirty = state.journeyDirty && state.journeyId == row.local?.id
+                            val dirty = row.local != null && state.journeyId == row.local.id &&
+                                (state.journeyDirty || state.savingJourney || state.pendingPhotos.isNotEmpty())
                             val recording =
                                 state.activeRecording.running &&
                                     state.activeRecording.journeyId == row.local?.id
-                            val conflict =
-                                row.remote != null && row.binding?.revision != row.remote.revision
+                            val conflict = row.local != null && row.binding?.revision != row.remote?.revision
                             Column(
                                 Modifier.fillMaxWidth()
                                     .clickable(enabled = !controller.busy) {
@@ -458,13 +460,9 @@ internal fun FlightCloudScreen(
                                                 onClick = { removeConfirmation = row.local.id },
                                                 enabled =
                                                     !controller.busy &&
-                                                        !dirty &&
                                                         !recording &&
-                                                        !conflict &&
-                                                        row.binding?.allLocalPhotosIncluded ==
-                                                            true &&
-                                                        row.binding.localUpdatedAt ==
-                                                            row.local.updatedAtMillis,
+                                                        row.versionState(dirty, controller.serverVerified) ==
+                                                            FlightVersionState.SENT,
                                             ) {
                                                 Text(
                                                     stringResource(R.string.flight_sync_remove),
@@ -554,7 +552,7 @@ internal fun FlightCloudScreen(
 
 @Composable
 private fun ColumnScope.CloudConnectionForm(controller: FlightCloudController, done: () -> Unit) {
-    var url by remember { mutableStateOf(controller.connection?.url ?: "") }
+    var url by remember(controller.connection?.url) { mutableStateOf(controller.connection?.url ?: "") }
     var token by remember { mutableStateOf("") }
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
         item {
@@ -606,74 +604,72 @@ private fun ColumnScope.CloudConnectionForm(controller: FlightCloudController, d
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun ColumnScope.CloudUploadSelection(
     controller: FlightCloudController,
     upload: FlightCloudUpload,
     editing: Boolean,
+    recording: Boolean,
+    dirty: Boolean,
 ) {
+    val available = remember(upload) { upload.photoBytes.filterValues { it > 0 }.keys.toSet() }
     var selected by
         remember(upload) {
-            mutableStateOf(
-                upload.remote?.photoIds?.intersect(upload.journey.photos.map { it.id }.toSet())
-                    ?: emptySet()
-            )
+            mutableStateOf(upload.remote?.photoIds.orEmpty().intersect(available))
         }
     var confirm by remember { mutableStateOf(false) }
-    val bytes = selected.sumOf { upload.photoBytes[it]?.coerceAtLeast(0) ?: 0L }
-    val missing = selected.any { (upload.photoBytes[it] ?: -1L) < 0 }
-    Text(
-        upload.journey.name,
-        color = Color.White,
-        fontSize = 15.sp,
-        modifier = Modifier.padding(horizontal = 12.dp),
-    )
-    Text(
-        stringResource(
-            if (upload.journey.trip.samples.isEmpty()) R.string.flight_sync_plan_payload
-            else R.string.flight_cloud_payload_hint
-        ),
-        color = Color.LightGray,
-        fontSize = 11.sp,
-        modifier = Modifier.padding(12.dp),
-    )
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(
-            onClick = {
-                selected =
-                    upload.journey.photos
-                        .filter { (upload.photoBytes[it.id] ?: -1L) >= 0 }
-                        .map { it.id }
-                        .toSet()
-            },
-            enabled = !controller.busy,
-        ) {
-            Text(stringResource(R.string.flight_cloud_select_all), fontSize = 11.sp)
-        }
-        TextButton(onClick = { selected = emptySet() }, enabled = !controller.busy) {
-            Text(stringResource(R.string.flight_cloud_select_none), fontSize = 11.sp)
-        }
-        Text(
-            stringResource(R.string.flight_cloud_selected, selected.size, cloudSize(bytes)),
-            color = Color.LightGray,
-            fontSize = 11.sp,
-        )
+    val bytes = selected.sumOf { upload.photoBytes.getValue(it) }
+    val blockReason = when {
+        recording -> R.string.flight_cloud_recording
+        dirty -> R.string.flight_cloud_save_first
+        !controller.serverVerified -> R.string.flight_cloud_refresh_required
+        bytes >= FLIGHT_CLOUD_MAX_BYTES || (selected + upload.remote?.photoIds.orEmpty()).size > 1000 ->
+            R.string.flight_cloud_too_large
+        !editing -> R.string.flight_cloud_unlock_to_send
+        else -> null
     }
     LazyColumn(Modifier.weight(1f)) {
+        item {
+            Text(
+                upload.journey.name,
+                color = Color.White,
+                fontSize = 15.sp,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+            Text(
+                stringResource(
+                    if (upload.journey.trip.samples.isEmpty()) R.string.flight_sync_plan_payload
+                    else R.string.flight_cloud_payload_hint
+                ),
+                color = Color.LightGray,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(12.dp),
+            )
+            if (available.size < upload.journey.photos.size) CloudHint(R.string.flight_cloud_photo_missing)
+            if (available.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                TextButton(onClick = { selected = available }, enabled = !controller.busy) {
+                    Text(stringResource(R.string.flight_cloud_select_all))
+                }
+                TextButton(onClick = { selected = emptySet() }, enabled = !controller.busy) {
+                    Text(stringResource(R.string.flight_cloud_select_none))
+                }
+            }
+        }
         items(upload.journey.photos, key = { it.id }) { photo ->
             val size = upload.photoBytes[photo.id] ?: -1L
             Row(
                 Modifier.fillMaxWidth()
-                    .clickable(enabled = !controller.busy && size >= 0) {
-                        selected =
-                            if (photo.id in selected) selected - photo.id else selected + photo.id
+                    .toggleable(
+                        value = photo.id in selected,
+                        enabled = !controller.busy && size > 0,
+                        role = Role.Checkbox,
+                    ) { checked ->
+                        selected = if (checked) selected + photo.id else selected - photo.id
                     }
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Checkbox(photo.id in selected, null, enabled = !controller.busy && size >= 0)
+                Checkbox(photo.id in selected, null, enabled = !controller.busy && size > 0)
                 CloudPhotoThumbnail(photo)
                 Column(Modifier.weight(1f).padding(start = 8.dp)) {
                     Text(
@@ -684,7 +680,7 @@ private fun ColumnScope.CloudUploadSelection(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (size < 0) stringResource(R.string.flight_cloud_photo_missing)
+                        if (size <= 0) stringResource(R.string.flight_cloud_photo_missing)
                         else cloudSize(size),
                         color = Color.Gray,
                         fontSize = 10.sp,
@@ -693,10 +689,15 @@ private fun ColumnScope.CloudUploadSelection(
             }
         }
     }
-    if (!editing) CloudHint(R.string.flight_cloud_unlock_to_send)
+    if (upload.journey.photos.isNotEmpty()) Text(
+        stringResource(R.string.flight_cloud_selected, selected.size, cloudSize(bytes)),
+        color = Color.LightGray,
+        modifier = Modifier.padding(horizontal = 12.dp),
+    )
+    blockReason?.let { CloudHint(it) }
     Button(
         onClick = { confirm = true },
-        enabled = editing && !controller.busy && !missing && bytes <= FLIGHT_CLOUD_MAX_BYTES,
+        enabled = blockReason == null && !controller.busy,
         modifier = Modifier.fillMaxWidth().padding(8.dp),
     ) {
         Text(
@@ -706,7 +707,8 @@ private fun ColumnScope.CloudUploadSelection(
             )
         )
     }
-    if (confirm)
+    LaunchedEffect(blockReason) { if (blockReason != null) confirm = false }
+    if (confirm && blockReason == null)
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text(stringResource(R.string.flight_cloud_confirm_send)) },

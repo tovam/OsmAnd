@@ -32,7 +32,7 @@ class FlightTileDownloadService : Service() {
     }
     private val preferences by lazy { getSharedPreferences("flight-tile-downloads", MODE_PRIVATE) }
     private val store by lazy { FlightJourneyStore(this) }
-    private val repository by lazy { FlightTerrainRepository(application as OsmandApplication) }
+    private val repository = lazy { FlightTerrainRepository(application as OsmandApplication) }
 
     override fun onBind(intent: Intent?) = null
 
@@ -88,14 +88,20 @@ class FlightTileDownloadService : Service() {
         activeId = id
         task = scope.launch {
             try {
-                val journey = withContext(Dispatchers.IO) { store.load(id) }
-                val assets = journey.offlineRequest
-                val requests = assets.terrainTiles.map { FlightOfflineRequest(it, false, 0) } +
-                    assets.standardSatelliteTiles.map { FlightOfflineRequest(it, true, 0) }
-                val quote = FlightOfflineQuote(requests.sortedBy { it.tile.zoom },
-                    journey.plan.stops.mapNotNull { s -> s.latitude?.let { lat -> s.longitude?.let { lat to it } } },
-                    journey.plan.preparation?.bands.orEmpty())
-                require(requests.isNotEmpty()) { "No saved tile request" }
+                // Sorting/grouping an entire corridor and processing every completion are worker
+                // tasks. Only the throttled UI/notification updates need the main dispatcher.
+                val quote = withContext(Dispatchers.IO) {
+                    val journey = store.load(id)
+                    val assets = journey.offlineRequest
+                    val requests = ArrayList<FlightOfflineRequest>(assets.terrainTiles.size + assets.standardSatelliteTiles.size)
+                    assets.terrainTiles.forEach { requests.add(FlightOfflineRequest(it, false, 0)) }
+                    assets.standardSatelliteTiles.forEach { requests.add(FlightOfflineRequest(it, true, 0)) }
+                    require(requests.isNotEmpty()) { "No saved tile request" }
+                    requests.sortBy { it.tile.zoom }
+                    FlightOfflineQuote(requests,
+                        journey.plan.stops.mapNotNull { s -> s.latitude?.let { lat -> s.longitude?.let { lat to it } } },
+                        journey.plan.preparation?.bands.orEmpty())
+                }
                 publish(id, FlightTerrainStatus(phase = FlightTerrainPhase.DOWNLOADING,
                     requestedTiles = quote.terrainCount, requestedSatelliteTiles = quote.satelliteCount))
                 // An offline verification of already cached files must still be allowed.
@@ -111,18 +117,24 @@ class FlightTileDownloadService : Service() {
                     firstPass = false
                     val result = try {
                         wakeLock.acquire(10 * 60 * 1000L)
-                        repository.preloadPrepared(quote) { status ->
-                            if (!wakeLock.isHeld) wakeLock.acquire(10 * 60 * 1000L)
-                            publish(id, status)
+                        withContext(Dispatchers.Default) {
+                            repository.value.preloadPrepared(quote) { status ->
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (!wakeLock.isHeld) wakeLock.acquire(10 * 60 * 1000L)
+                                    publish(id, status)
+                                }
+                            }
                         }
                     } finally {
                         if (wakeLock.isHeld) wakeLock.release()
                     }
-                    withContext(Dispatchers.IO) { store.updateVerifiedOfflineAssets(id, assets, result.assets) }
-                    publish(id, result.status)
-                    if (result.status.phase == FlightTerrainPhase.READY) break
-                    if (result.status.message == getString(R.string.flight_plan_low_space)) break
-                    // Server throttling and transient outages keep the request queued.
+                    withContext(Dispatchers.IO) { store.updateVerifiedOfflineAssets(id, result.inspected, result.assets) }
+                    if (!result.retryable) {
+                        // A permanent missing/corrupt tile must not starve the next journey.
+                        publish(id, result.status)
+                        break
+                    }
+                    // Only server throttling and transport failures keep the request queued.
                     publish(id, result.status.copy(phase = FlightTerrainPhase.DOWNLOADING, bytesPerSecond = 0))
                     delay(30_000)
                 }
@@ -175,6 +187,7 @@ class FlightTileDownloadService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        if (repository.isInitialized()) repository.value.close()
         if (wakeLock.isHeld) wakeLock.release()
         super.onDestroy()
     }

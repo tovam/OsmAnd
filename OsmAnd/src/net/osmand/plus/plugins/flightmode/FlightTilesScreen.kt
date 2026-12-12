@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,14 +41,15 @@ internal fun FlightTilesScreen(
     var selectedCell by remember { mutableStateOf<FlightTileMapCell?>(null) }
     var visibleGrid by remember { mutableIntStateOf(8) }
     var requestedGrid by rememberSaveable(state.journeyId) { mutableIntStateOf(-1) }
-    val levels =
+    val levels = remember(state.offlineQuote, state.offlineCoverage?.sharedLevels) {
         ((3..14).toList() +
                 state.offlineQuote?.zoomLevels.orEmpty() +
                 state.offlineCoverage?.sharedLevels.orEmpty().map { it.zoom })
             .distinct()
             .sorted()
+    }
     val grid = requestedGrid.takeIf { it >= 0 } ?: state.offlineQuote?.defaultPreviewZoom ?: 8
-    Column(Modifier.fillMaxSize().background(FlightTileColors.background)) {
+    val controls: @Composable () -> Unit = {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -76,8 +78,9 @@ internal fun FlightTilesScreen(
             { tileLayer = it },
             Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         )
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+    }
+    val map: @Composable (Modifier) -> Unit = { modifier ->
+        Box(modifier.clipToBounds()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
@@ -90,7 +93,7 @@ internal fun FlightTilesScreen(
                 },
                 onRelease = {
                     it.release()
-                    tileView = null
+                    if (tileView === it) tileView = null
                 },
                 update = { view ->
                     view.setQuote(state.offlineQuote)
@@ -101,7 +104,9 @@ internal fun FlightTilesScreen(
                 },
             )
             Surface(
-                Modifier.align(Alignment.TopStart).padding(10.dp).widthIn(max = 420.dp),
+                Modifier.align(Alignment.TopStart)
+                    .padding(end = dimensionResource(R.dimen.ui_touch_target))
+                    .padding(10.dp).widthIn(max = 420.dp),
                 color = FlightTileColors.surface.copy(alpha = .96f),
                 shape = RoundedCornerShape(12.dp),
             ) {
@@ -202,26 +207,6 @@ internal fun FlightTilesScreen(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (tileLayer == 2) FlightTileLegend()
-                else if (tileLayer == 1)
-                    Text(
-                        stringResource(R.string.flight_tiles_terrain_legend),
-                        color = FlightTileColors.muted,
-                        fontSize = 12.sp,
-                    )
-                Text(
-                    if (showGrid || tileLayer == 2) {
-                        if (visibleGrid == grid) stringResource(R.string.flight_tiles_tap_cell)
-                        else
-                            stringResource(
-                                R.string.flight_tiles_grouped_readable,
-                                visibleGrid,
-                                grid,
-                            )
-                    } else stringResource(R.string.flight_tiles_explore_hint),
-                    color = FlightTileColors.muted,
-                    fontSize = 12.sp,
-                )
                 Text(
                     stringResource(R.string.flight_mode_satellite_attribution_short),
                     color = FlightTileColors.muted,
@@ -229,41 +214,61 @@ internal fun FlightTilesScreen(
                 )
             }
         }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    flightTileStatusText(state),
-                    color = FlightTileColors.muted,
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                state.offlineCoverage?.let {
-                    Text(
-                        stringResource(R.string.flight_tiles_progress_short, it.stored, it.total),
-                        color = Color.White,
-                        fontSize = 12.sp,
-                    )
+    }
+    val details: @Composable () -> Unit = {
+        if (tileLayer == 2) FlightTileLegend()
+        else if (tileLayer == 1)
+            Text(
+                stringResource(R.string.flight_tiles_terrain_legend),
+                color = FlightTileColors.muted,
+                fontSize = 12.sp,
+            )
+        Text(
+            if (showGrid || tileLayer == 2) {
+                if (visibleGrid == grid) stringResource(R.string.flight_tiles_tap_cell)
+                else stringResource(R.string.flight_tiles_grouped_readable, visibleGrid, grid)
+            } else stringResource(R.string.flight_tiles_explore_hint),
+            color = FlightTileColors.muted,
+            fontSize = 12.sp,
+        )
+        FlightTileProgress(state)
+        FlightDownloadMetrics(state)
+    }
+    // Measure the space left by the parent header, navigation and system insets. Never let a
+    // wrapping transfer message consume the map or push Pause below the viewport.
+    val panelWidth = dimensionResource(R.dimen.landscape_bottom_sheet_dialog_fragment_width)
+    val padding = dimensionResource(R.dimen.content_padding_small)
+    val gap = dimensionResource(R.dimen.content_padding_half)
+    BoxWithConstraints(Modifier.fillMaxSize().background(FlightTileColors.background)) {
+        if (maxWidth >= panelWidth * 2 && maxWidth > maxHeight) {
+            Row(Modifier.fillMaxSize()) {
+                map(Modifier.weight(1f).fillMaxHeight())
+                Column(Modifier.width(panelWidth).fillMaxHeight()) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        controls()
+                        Column(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(gap)) {
+                            details()
+                        }
+                    }
+                    FlightTileDownloadBar(state, onPreload, onPausePreload, Modifier.padding(padding))
                 }
             }
-            val coverage = state.offlineCoverage
-            if (flightTileReadiness(state) == FlightTileReadiness.CHECKING)
-                LinearProgressIndicator(Modifier.fillMaxWidth(), color = FlightTileColors.accent)
-            else if (coverage != null && coverage.total > 0)
-                LinearProgressIndicator(
-                    progress = { coverage.fraction },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = FlightTileColors.accent,
-                    trackColor = FlightTileColors.border,
-                )
-            FlightDownloadMetrics(state)
-            FlightTileDownloadBar(state, onPreload, onPausePreload)
+        } else {
+            val detailsHeight = maxHeight * .30f
+            Column(Modifier.fillMaxSize()) {
+                controls()
+                Spacer(Modifier.height(gap))
+                map(Modifier.weight(1f).fillMaxWidth())
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = detailsHeight)
+                        .verticalScroll(rememberScrollState()).padding(horizontal = padding, vertical = gap),
+                    verticalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    details()
+                }
+                FlightTileDownloadBar(state, onPreload, onPausePreload,
+                    Modifier.padding(start = padding, end = padding, bottom = gap))
+            }
         }
     }
     if (showFiles) FlightTileFilesDialog(state, { showFiles = false }, onPreload, onPausePreload, onPrecision)
@@ -292,6 +297,41 @@ internal fun FlightTilesScreen(
                 }
             },
         )
+}
+
+@Composable
+private fun FlightTileProgress(state: FlightUiState) {
+    val coverage = state.offlineCoverage
+    val progress = flightTileProgress(state)
+    Text(flightTileStatusText(state), color = FlightTileColors.muted, fontSize = 12.sp)
+    if (progress != null) {
+        Text(
+            stringResource(
+                when (progress.kind) {
+                    FlightTileProgressKind.INVENTORY -> R.string.flight_tiles_unknown_short
+                    FlightTileProgressKind.VERIFICATION -> R.string.flight_files_verified_count
+                    FlightTileProgressKind.STORED -> R.string.flight_tiles_progress_short
+                },
+                progress.count,
+                progress.total,
+            ),
+            color = Color.White,
+            fontSize = 12.sp,
+        )
+        LinearProgressIndicator(
+            progress = { progress.count.toFloat() / progress.total },
+            modifier = Modifier.fillMaxWidth(),
+            color = FlightTileColors.accent,
+            trackColor = FlightTileColors.border,
+        )
+    } else if (flightTileReadiness(state) in listOf(FlightTileReadiness.CHECKING, FlightTileReadiness.DOWNLOADING)) {
+        LinearProgressIndicator(Modifier.fillMaxWidth(), color = FlightTileColors.accent)
+    }
+    if (coverage != null && state.offlinePreloadStatus.phase == FlightTerrainPhase.PAUSED) {
+        state.offlinePreloadStatus.message?.let {
+            Text(it, color = FlightTileColors.missing, fontSize = 12.sp)
+        }
+    }
 }
 
 private fun Modifier.tileDescription(text: String) =

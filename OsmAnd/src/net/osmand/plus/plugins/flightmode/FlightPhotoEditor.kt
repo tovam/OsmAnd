@@ -558,7 +558,10 @@ internal fun FlightPhotoEditor(
                 }
             }
             if (tab == 2) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     EditorAction(
                         stringResource(R.string.flight_cal_satellite),
                         { satellite = true },
@@ -652,25 +655,6 @@ internal fun FlightPhotoEditor(
                             },
                         )
                         if (tab == 0) {
-                            val guidanceDescription =
-                                stringResource(R.string.flight_cal_guidance_toggle)
-                            IconToggleButton(
-                                guidanceEnabled,
-                                { guidanceEnabled = it },
-                                modifier =
-                                    Modifier.align(Alignment.TopEnd)
-                                        .padding(4.dp)
-                                        .size(40.dp)
-                                        .background(Color(0xBB101820), CircleShape)
-                                        .semantics { contentDescription = guidanceDescription },
-                            ) {
-                                Text(
-                                    "↗",
-                                    fontSize = 20.sp,
-                                    color =
-                                        if (guidanceEnabled) Color(0xFFFFD54F) else Color.LightGray,
-                                )
-                            }
                             if (guidanceEnabled)
                                 Text(
                                     stringResource(
@@ -696,15 +680,6 @@ internal fun FlightPhotoEditor(
                                 )
                         }
                         if (tab == 6) {
-                            pointingChoice?.let { choice ->
-                                Text(
-                                    stringResource(if (choice.quality == FlightPhotoProjectionQuality.MANUAL)
-                                        R.string.flight_photo_alignment_approximate else R.string.flight_photo_alignment_checked),
-                                    color = Color.LightGray, fontSize = 11.sp,
-                                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                                        .background(Color(0xB018252D)).padding(5.dp),
-                                )
-                            }
                             if (pointingProjection == null) {
                                 Column(
                                     Modifier.align(Alignment.BottomStart)
@@ -738,7 +713,31 @@ internal fun FlightPhotoEditor(
                             LandmarkPaneBar(
                                 R.string.flight_cal_photo_pane,
                                 onFit = { photoView.fit() },
-                            )
+                                alignmentLabel =
+                                    when {
+                                        tab != 6 || pointingChoice == null -> null
+                                        pointingChoice.quality == FlightPhotoProjectionQuality.MANUAL ->
+                                            R.string.flight_photo_alignment_approximate
+                                        else -> R.string.flight_photo_alignment_checked
+                                    },
+                            ) {
+                                if (tab == 0) {
+                                    val description = stringResource(R.string.flight_cal_guidance_toggle)
+                                    IconToggleButton(
+                                        guidanceEnabled,
+                                        { guidanceEnabled = it },
+                                        modifier = Modifier.size(48.dp)
+                                            .background(Color(0xBB101820), CircleShape)
+                                            .semantics { contentDescription = description },
+                                    ) {
+                                        Text(
+                                            "↗",
+                                            fontSize = 20.sp,
+                                            color = if (guidanceEnabled) Color(0xFFFFD54F) else Color.LightGray,
+                                        )
+                                    }
+                                }
+                            }
                             if (bitmap == null)
                                 Text(
                                     stringResource(
@@ -952,17 +951,22 @@ internal fun FlightPhotoEditor(
                 }
             }
             if (tab == 5) {
-                FlightPhotoTreatmentControls(
-                    processingPhoto,
-                    corrected,
-                    depthBusy,
-                    showOriginal,
-                    { showOriginal = it },
-                    { depthRetry++ },
-                    onOpenWindow,
-                    onSetImageAdjustments,
-                )
-                FlightPhotoAdjustmentControls(photo, onSetImageAdjustments)
+                // Keep the result visible while adjusting on short screens or with large text.
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    Column(Modifier.heightIn(max = maxHeight / 2).verticalScroll(rememberScrollState())) {
+                        FlightPhotoTreatmentControls(
+                            processingPhoto,
+                            corrected,
+                            depthBusy,
+                            showOriginal,
+                            { showOriginal = it },
+                            { depthRetry++ },
+                            onOpenWindow,
+                            onSetImageAdjustments,
+                        )
+                        FlightPhotoAdjustmentControls(photo, onSetImageAdjustments)
+                    }
+                }
             }
             if (tab in 2..4) {
                 Text(
@@ -1018,7 +1022,9 @@ internal fun FlightPhotoEditor(
                             .joinToString(" · "),
                         color = Color.LightGray,
                         fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                            .heightIn(max = 72.dp)
+                            .verticalScroll(rememberScrollState()),
                     )
                     EditorAction(
                         stringResource(R.string.flight_cal_diagnostics_title),
@@ -1203,6 +1209,8 @@ private fun BoxScope.LandmarkPaneBar(
     labelResource: Int,
     onFit: () -> Unit,
     onNorth: (() -> Unit)? = null,
+    alignmentLabel: Int? = null,
+    extraAction: @Composable () -> Unit = {},
 ) {
     Row(
         Modifier.fillMaxWidth().align(Alignment.TopStart),
@@ -1215,7 +1223,17 @@ private fun BoxScope.LandmarkPaneBar(
             modifier =
                 Modifier.background(Color(0xCC0A0F13)).padding(horizontal = 6.dp, vertical = 2.dp),
         )
-        Spacer(Modifier.weight(1f))
+        Box(Modifier.weight(1f)) {
+            if (alignmentLabel != null)
+                Text(
+                    stringResource(alignmentLabel),
+                    color = Color.LightGray,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    modifier = Modifier.background(Color(0xCC0A0F13)).padding(4.dp),
+                )
+        }
+        extraAction()
         Row(Modifier.background(Color(0xCC0A0F13))) {
             if (onNorth != null) EditorAction(stringResource(R.string.flight_cal_north), onNorth)
             EditorAction(stringResource(R.string.flight_cal_fit), onFit)
@@ -1231,8 +1249,8 @@ private fun EditorAction(
     enabled: Boolean = true,
 ) {
     Box(
-        Modifier.heightIn(min = 40.dp)
-            .widthIn(min = 32.dp)
+        Modifier.heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
             .background(if (selected) Color(0xFF234656) else Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 2.dp),

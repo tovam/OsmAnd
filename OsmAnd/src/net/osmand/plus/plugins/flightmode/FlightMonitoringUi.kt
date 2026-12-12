@@ -226,10 +226,7 @@ internal fun FlightOfflineProgressPanel(
                     color = Color(0xFFFFCC66),
                     fontSize = 11.sp,
                 )
-            val verified =
-                !state.offlineCoverageRefreshing &&
-                    state.offlineCoverageError == null &&
-                    coverage.verifiedBy(status)
+            val verified = flightTileReadiness(state) == FlightTileReadiness.VERIFIED
             if (coverage.inventoried && coverage.missing == 0)
                 Text(
                     stringResource(

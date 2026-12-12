@@ -41,12 +41,15 @@ object FlightTripLoader {
 				var legDistance = 0.0
 				var previousPoint: WptPt? = null
 				for (point in segment.points) {
+					if (point.lat !in -90.0..90.0 || point.lon !in -180.0..180.0) {
+						throw IOException("Invalid GPX coordinates")
+					}
 					val segmentDistance = previousPoint?.let { distanceMeters(it, point) } ?: 0.0
 					legDistance += segmentDistance
 					totalDistance += segmentDistance
 					val calculatedSpeed = previousPoint?.let { previous ->
 						val deltaMillis = point.time - previous.time
-						if (deltaMillis > 0 && segmentDistance > 0) {
+						if (previous.time > 0 && point.time > previous.time && segmentDistance > 0) {
 							(segmentDistance / (deltaMillis / 1_000.0)).toFloat()
 						} else null
 					}
@@ -87,10 +90,9 @@ object FlightTripLoader {
 
 		if (samples.isEmpty()) throw IOException("Ce GPX ne contient aucun point de trace")
 		val resolvedSamples = FlightTrackMath.fillMissingBearings(samples)
-		val timestamps = resolvedSamples.map { it.timestampMillis }
-		val hasUsableTimestamps = timestamps.count { it > 0L } == timestamps.size &&
-			timestamps.zipWithNext().all { (before, after) -> after >= before } &&
-			timestamps.last() > timestamps.first()
+		val hasUsableTimestamps = resolvedSamples.first().timestampMillis > 0L &&
+			resolvedSamples.last().timestampMillis > resolvedSamples.first().timestampMillis &&
+			(1 until resolvedSamples.size).all { resolvedSamples[it].timestampMillis >= resolvedSamples[it - 1].timestampMillis }
 		return FlightTrip(
 			name = displayName.removeSuffix(".gpx").removeSuffix(".GPX"),
 			samples = resolvedSamples,

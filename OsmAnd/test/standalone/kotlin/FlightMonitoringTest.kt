@@ -228,7 +228,16 @@ class FlightMonitoringTest {
         val header =
             source.substringAfter("private fun hasReadableTileHeader").substringBefore("\n\t}")
         assertFalse(header.contains("ensureWorkActive"))
-        assertTrue(header.contains("options.outWidth > 0 && options.outHeight > 0"))
+        assertTrue(flightTileHeaderMatches(256, 256))
+        assertFalse(flightTileHeaderMatches(-1, -1))
+        assertFalse(flightTileHeaderMatches(256, 512))
+        assertFalse(flightTileHeaderMatches(8192, 8192))
+        assertFalse(flightTileHeaderMatches(Int.MAX_VALUE, Int.MAX_VALUE))
+        for (delta in 1..5) {
+            val edge = 256 shl delta
+            assertTrue(flightTileHeaderMatches(edge, edge, delta))
+            assertFalse(flightTileHeaderMatches(edge, 256, delta))
+        }
     }
 
     @Test

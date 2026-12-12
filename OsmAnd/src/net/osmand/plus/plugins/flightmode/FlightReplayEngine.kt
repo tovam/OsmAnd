@@ -14,16 +14,17 @@ class FlightReplayEngine(private val trip: FlightTrip, recordedSampleCount: Int 
 	private val gapTrajectories = FlightGapTrajectory.buildAll(trip.samples, recordedSampleCount = recordedCount)
 
 	fun snapshotAt(requestedProgress: Float): FlightSnapshot {
-		val progress = flightProgressOutsideIgnoredTime(trip,
-			(requestedProgress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f), true)
+		val requested = (requestedProgress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
 		val samples = trip.samples
 		require(samples.isNotEmpty()) { "A flight replay needs at least one sample" }
-		if (samples.size == 1) return FlightSnapshot(samples.first(), progress)
+		if (samples.size == 1 || requested == 0f) return FlightSnapshot(samples.first(), requested)
+		// GPX allows consecutive fixes with the same timestamp, including the final fix.
+		if (requested == 1f) return FlightSnapshot(samples.last(), requested)
 
 		return if (trip.hasUsableTimestamps) {
-			byTimestamp(progress)
+			byTimestamp(requested)
 		} else {
-			byPointIndex(progress)
+			byPointIndex(requested)
 		}
 	}
 
@@ -34,13 +35,15 @@ class FlightReplayEngine(private val trip: FlightTrip, recordedSampleCount: Int 
 		val fraction = exact - lowerIndex
 		val lower = trip.samples[lowerIndex]
 		val upper = trip.samples[upperIndex]
-		if (lowerIndex == upperIndex || fraction == 0f) return FlightSnapshot(lower, progress)
+		if (lowerIndex == upperIndex || fraction == 0f || lowerIndex.toFloat() / trip.samples.lastIndex == progress)
+			return FlightSnapshot(lower, progress)
+		if (upperIndex.toFloat() / trip.samples.lastIndex == progress) return FlightSnapshot(upper, progress)
 		return between(lowerIndex, lower, upper, fraction, progress)
 	}
 
-	private fun byTimestamp(progress: Float): FlightSnapshot {
+	private fun byTimestamp(requested: Float): FlightSnapshot {
 		val samples = trip.samples
-		val target = trip.timestampAtProgress(progress)
+		val target = trip.timestampAtProgress(requested)
 		var low = 0
 		var high = samples.lastIndex
 		while (low <= high) {
@@ -51,6 +54,13 @@ class FlightReplayEngine(private val trip: FlightTrip, recordedSampleCount: Int 
 		val lowerIndex = (upperIndex - 1).coerceAtLeast(0)
 		val lower = samples[lowerIndex]
 		val upper = samples[upperIndex]
+		// Float progress can round to either side of a fix when converted back to milliseconds.
+		// Match in the original progress space so exact seeks retain the measured sensor data.
+		if (trip.progressFor(upper) == requested) return FlightSnapshot(upper, requested)
+		if (trip.progressFor(lower) == requested) return FlightSnapshot(lower, requested)
+		// The projected time axis already skips exclusions. Reflect the skip in the cursor
+		// without converting it back to a timestamp a second time (another lossy round trip).
+		val progress = trip.timeProjection?.progress(target) ?: requested
 		if (lowerIndex == upperIndex) return FlightSnapshot(lower, progress)
 		if (target == upper.timestampMillis) return FlightSnapshot(upper, progress)
 		if (target == lower.timestampMillis) return FlightSnapshot(lower, progress)

@@ -31,21 +31,29 @@ object FlightTrackMath {
 
 	fun fillMissingBearings(samples: List<FlightSample>): List<FlightSample> {
 		if (samples.size < 2) return samples
-		return samples.mapIndexed { index, sample ->
-			if (sample.bearingDegrees != null) return@mapIndexed sample
-			val next = (index + 1..samples.lastIndex)
-				.firstOrNull { samples[it].legIndex == sample.legIndex && !samePosition(sample, samples[it]) }
-				?.let(samples::get)
-			val previous = (index - 1 downTo 0)
-				.firstOrNull { samples[it].legIndex == sample.legIndex && !samePosition(sample, samples[it]) }
-				?.let(samples::get)
-			val bearing = when {
-				next != null -> bearingBetween(sample, next)
-				previous != null -> bearingBetween(previous, sample)
-				else -> null
+		// Resolve a stationary run once. A stop at a gate may have thousands of identical fixes.
+		val result = ArrayList<FlightSample>(samples.size)
+		var start = 0
+		while (start < samples.size) {
+			val first = samples[start]
+			if (first.bearingDegrees != null && (start + 1 == samples.size || !samePosition(first, samples[start + 1]))) {
+				result += first
+				start++
+				continue
 			}
-			sample.copy(bearingDegrees = bearing)
+			var end = start + 1
+			while (end < samples.size && samples[end].legIndex == first.legIndex &&
+				!samples[end].excludedBefore && samePosition(first, samples[end])) end++
+			val next = samples.getOrNull(end)?.takeIf { it.legIndex == first.legIndex && !it.excludedBefore }
+			val previous = samples.getOrNull(start - 1)?.takeIf { it.legIndex == first.legIndex && !first.excludedBefore }
+			val missing = next?.let { bearingBetween(first, it) } ?: previous?.let { bearingBetween(it, first) }
+			for (i in start until end) {
+				val point = samples[i]
+				result += if (point.bearingDegrees != null || missing == null) point else point.copy(bearingDegrees = missing)
+			}
+			start = end
 		}
+		return result
 	}
 
 	private fun samePosition(first: FlightSample, second: FlightSample): Boolean =

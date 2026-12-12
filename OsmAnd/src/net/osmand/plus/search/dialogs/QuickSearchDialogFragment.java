@@ -194,6 +194,7 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 	private ImageButton clearButton;
 	private ImageButton smartSearchButton;
 	private boolean smartSearchRunning;
+	private int smartSearchGeneration;
 	private boolean applyingSmartRequest;
 	private boolean smartPoiFilteringActive;
 	private SmartSearchRequest.Availability smartAvailabilityFilter;
@@ -511,6 +512,7 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 			public void afterTextChanged(Editable s) {
 				String newQueryText = s.toString();
 				if (!applyingSmartRequest) {
+					invalidateSmartSearch();
 					clearSmartResultConstraints();
 				}
 				updateClearButtonAndHint();
@@ -558,7 +560,7 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 		progressBar = view.findViewById(R.id.searchProgressBar);
 		smartSearchButton = view.findViewById(R.id.smartSearchButton);
 		smartSearchButton.setImageDrawable(iconsCache.getThemedIcon(R.drawable.ic_action_stars));
-		smartSearchButton.setVisibility(FunctionGemmaModelManager.get(app).isEnabled() ? View.VISIBLE : View.GONE);
+		smartSearchButton.setVisibility(FunctionGemmaModelManager.isEnabled(app) ? View.VISIBLE : View.GONE);
 		smartSearchButton.setOnClickListener(v -> runSmartSearch());
 		clearButton = view.findViewById(R.id.clearButton);
 		clearButton.setImageDrawable(iconsCache.getThemedIcon(R.drawable.ic_action_remove_dark));
@@ -609,18 +611,27 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 			return;
 		}
 		AndroidUtils.hideSoftKeyboard(requireActivity(), searchEditText);
+		int generation = ++smartSearchGeneration;
 		setSmartSearchRunning(true);
 		FunctionGemmaRuntime.parse(app, text, new FunctionGemmaRuntime.Callback() {
+			private boolean finishIfCurrent() {
+				if (!isCurrentSmartSearch(generation)) {
+					return false;
+				}
+				setSmartSearchRunning(false);
+				return true;
+			}
+
 			@Override
 			public void onResult(@NonNull SmartSearchRequest request) {
-				setSmartSearchRunning(false);
-				applySmartSearchRequest(request);
+				if (finishIfCurrent()) {
+					applySmartSearchRequest(request);
+				}
 			}
 
 			@Override
 			public void onClarification(@NonNull String message) {
-				setSmartSearchRunning(false);
-				if (isAdded()) {
+				if (finishIfCurrent()) {
 					new AlertDialog.Builder(requireContext())
 							.setTitle(R.string.functiongemma_clarification_title)
 							.setMessage(message)
@@ -631,8 +642,7 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 
 			@Override
 			public void onError(@NonNull FunctionGemmaRuntime.ErrorCode code, @NonNull String message) {
-				setSmartSearchRunning(false);
-				if (!isAdded()) {
+				if (!finishIfCurrent()) {
 					return;
 				}
 				if (code == FunctionGemmaRuntime.ErrorCode.MODEL_NOT_INSTALLED) {
@@ -659,6 +669,17 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 				}
 			}
 		});
+	}
+
+	private boolean isCurrentSmartSearch(int generation) {
+		return generation == smartSearchGeneration && !paused && !hidden && isResumed() && getView() != null;
+	}
+
+	private void invalidateSmartSearch() {
+		smartSearchGeneration++;
+		if (smartSearchRunning) {
+			setSmartSearchRunning(false);
+		}
 	}
 
 	private void setSmartSearchRunning(boolean running) {
@@ -698,6 +719,7 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 	}
 
 	private void showSmartContextChoice(@NonNull SmartSearchRequest request) {
+		int generation = smartSearchGeneration;
 		List<String> labels = new ArrayList<>();
 		List<SmartSearchRequest.Context> contexts = new ArrayList<>();
 		labels.add(getString(R.string.functiongemma_area_current));
@@ -715,6 +737,9 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 		new AlertDialog.Builder(requireContext())
 				.setTitle(R.string.functiongemma_choose_area)
 				.setItems(labels.toArray(new String[0]), (dialog, which) -> {
+					if (!isCurrentSmartSearch(generation)) {
+						return;
+					}
 					SmartSearchRequest.Context context = contexts.get(which);
 					SmartSearchRequest contextual = SmartSearchRequest.poi(
 							request.name, request.category, context.name(), null,
@@ -727,28 +752,32 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 	}
 
 	private void applySmartPoiRequest(@NonNull SmartSearchRequest request) {
-		clearSmartResultConstraints();
-		smartPoiFilteringActive = true;
-		smartAvailabilityFilter = request.availability;
-		smartResultLimit = request.resultMode == SmartSearchRequest.ResultMode.NEAREST ? 1 : -1;
-		selectedSortByOption = request.resultMode == SmartSearchRequest.ResultMode.NEAREST
-				? SortByOption.NEAREST : SortByOption.RELEVANCE;
-
+		if (request.context == SmartSearchRequest.Context.ROUTE) {
+			applySmartRouteSearch(request);
+			return;
+		}
+		Long openAtMillis = null;
 		if (request.availability == SmartSearchRequest.Availability.OPEN_NOW) {
-			smartOpenAtMillis = System.currentTimeMillis();
+			openAtMillis = System.currentTimeMillis();
 		} else if (request.availability == SmartSearchRequest.Availability.OPEN_AT_ARRIVAL
 				&& request.context == SmartSearchRequest.Context.DESTINATION) {
-			smartOpenAtMillis = getDestinationArrivalTimeMillis();
-			if (smartOpenAtMillis == null) {
+			openAtMillis = getDestinationArrivalTimeMillis();
+			if (openAtMillis == null) {
 				app.showShortToastMessage(R.string.functiongemma_no_route);
 				return;
 			}
 		}
 
-		if (request.context == SmartSearchRequest.Context.ROUTE) {
-			applySmartRouteSearch(request);
+		if (request.context != SmartSearchRequest.Context.NAMED_PLACE
+				&& !configureSmartSearchCenter(Objects.requireNonNull(request.context))) {
 			return;
 		}
+		smartPoiFilteringActive = true;
+		smartAvailabilityFilter = request.availability;
+		smartOpenAtMillis = openAtMillis;
+		smartResultLimit = request.resultMode == SmartSearchRequest.ResultMode.NEAREST ? 1 : -1;
+		selectedSortByOption = request.resultMode == SmartSearchRequest.ResultMode.NEAREST
+				? SortByOption.NEAREST : SortByOption.RELEVANCE;
 		if (request.context == SmartSearchRequest.Context.NAMED_PLACE) {
 			String target = !Algorithms.isEmpty(request.name)
 					? request.name
@@ -760,9 +789,6 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 			} finally {
 				applyingSmartRequest = false;
 			}
-			return;
-		}
-		if (!configureSmartSearchCenter(Objects.requireNonNull(request.context))) {
 			return;
 		}
 		PoiUIFilter filter = createSmartPoiFilter(request);
@@ -859,8 +885,9 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 		PoiUIFilter filter = createSmartPoiFilter(request);
 		app.getPoiFilters().replaceSelectedPoiFilters(filter);
 		WaypointHelper waypointHelper = app.getWaypointHelper();
+		int generation = smartSearchGeneration;
 		waypointHelper.switchWaypointTypeAsync(WaypointHelper.POI, true, () -> {
-			if (!isAdded()) {
+			if (!isCurrentSmartSearch(generation)) {
 				return;
 			}
 			List<LocationPointWrapper> points = filterSmartRoutePoints(request, waypointHelper);
@@ -1253,6 +1280,7 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 	}
 
 	public void hide() {
+		invalidateSmartSearch();
 		paused = true;
 		hidden = true;
 		MapActivity mapActivity = getMapActivity();
@@ -2172,6 +2200,7 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 
 	@Override
 	public void onPause() {
+		invalidateSmartSearch();
 		super.onPause();
 		paused = true;
 		pausedSearch = searching;
@@ -2241,6 +2270,9 @@ public class QuickSearchDialogFragment extends BaseFullScreenDialogFragment impl
 	}
 
 	private void hideProgressBar() {
+		if (smartSearchRunning) {
+			return;
+		}
 		updateClearButtonVisibility(true);
 		progressBar.setVisibility(View.GONE);
 	}

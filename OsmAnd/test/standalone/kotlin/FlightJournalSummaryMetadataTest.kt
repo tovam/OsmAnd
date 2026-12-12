@@ -4,6 +4,7 @@ import java.io.File
 import java.io.StringReader
 import net.osmand.plus.plugins.flightmode.FlightJournalSummaries
 import net.osmand.plus.plugins.flightmode.FlightJourneySummary
+import net.osmand.plus.plugins.flightmode.TerrainTileId
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -116,6 +117,18 @@ class FlightJournalSummaryMetadataTest {
         val summary = FlightJournalSummaries.scan(StringReader(source), modified = 10L)
         assertEquals(5678L, summary.departureMillis)
         assertEquals(120, summary.departureOffsetMinutes)
+    }
+
+    @Test
+    fun metadataSaveRecoversBothWorkerManifestsWithoutTreatingRequestsAsAssets() {
+        val input = journalJson("both", "Both", false, sampleCount = 10_000,
+            offlineAssets = """{"terrainTiles":[{"z":2,"x":0,"y":1},{"z":2,"x":4,"y":1}],"standardSatelliteTiles":null}""",
+            offlineRequest = """{"standardSatelliteTiles":[{"y":7,"extra":[1,2],"x":6,"z":3}]}""")
+        val (assets, request) = FlightJournalSummaries.readManifests(StringReader(input))
+        assertEquals(listOf(TerrainTileId(2, 0, 1)), assets.terrainTiles)
+        assertTrue(assets.standardSatelliteTiles.isEmpty())
+        assertTrue(request.terrainTiles.isEmpty())
+        assertEquals(listOf(TerrainTileId(3, 6, 7)), request.standardSatelliteTiles)
     }
 
     @Test

@@ -30,6 +30,8 @@ public class GitHubAppReleaseTest {
 		}
 		JSONObject incomplete = release("smart-build-133-1");
 		asset(incomplete).put("state", "new");
+		check(GitHubAppRelease.latestInstallable(new JSONArray().put(incomplete)) == null, "Cannot confirm the installed version from unfinished uploads");
+		check(GitHubAppRelease.latestInstallable(releases).versionCode == 6_001_002L, "Valid baseline remains available when already up to date");
 		check(GitHubAppRelease.parse(incomplete) == null, "Incomplete upload ignored");
 		check(GitHubAppRelease.latestNewer(new JSONArray().put(incomplete).put(newer), 6_001_311L).versionCode == 6_001_321L,
 				"Newest usable release selected while later upload is incomplete");

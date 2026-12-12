@@ -159,8 +159,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 			try {
 				previousDownload?.join()
 				if (!journalOperations.isCurrent(operation)) return@launch
-				val original=saveLocalJournal(sourceId)
-				withContext(Dispatchers.IO) { journeyStore.update(original.id) { it.copy(offlineRequest=quote.assets) } }
+				val original=saveLocalJournal(sourceId, offlineRequest = quote.assets)
 				if (!journalOperations.isCurrent(operation)) return@launch
 				uiState=uiState.copy(offlinePreloadStatus=FlightTerrainStatus(phase=FlightTerrainPhase.DOWNLOADING))
 				FlightTileDownloadService.start(app, original.id)
@@ -299,34 +298,44 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 				uiState = uiState.copy(activeRecording = live)
 				if (previousRecorder.journeyId != live.journeyId || previousRecorder.running != live.running)
 					refreshDeviceState()
+				if (previousRecorder.running && (!live.running || previousRecorder.journeyId != live.journeyId))
+					refreshSavedJourneys()
 				if (!visible) return@collect
-				// A background recording never steals the selected journal or the home page.
-				if (uiState.page in listOf(FlightPage.HOME, FlightPage.PLANS, FlightPage.JOURNEYS, FlightPage.PREPARE)) return@collect
-				if (live.journeyId != null && uiState.journeyId == live.journeyId && !uiState.previewingPlan) {
+				if (uiState.acceptsRecorderUpdate(live)) {
 					if (live.simulation && !uiState.liveState.running && live.running && live.simulationPlan != null)
 						uiState=uiState.copy(plan=live.simulationPlan)
 					live.latest?.let { livePredictor.accept(it, android.os.SystemClock.elapsedRealtime(),
 						if (live.simulation) { if (live.simulationPaused) 0.0 else live.simulationRate.toDouble() } else 1.0,
 						fixReceivedAt = live.lastFixElapsed.takeIf { it > 0L }) }
-					val newPhotos=if(live.running && live.trip!==uiState.trip && live.trip!=null) uiState.photos.map { photo ->
+					val newPhotos=if(live.trip!==uiState.trip?.recording() && live.trip!=null) uiState.photos.map { photo ->
 						if(photo.matchedSamplePosition==null && photo.timestampMillis!=null &&
 							live.trip.samples.firstOrNull()?.timestampMillis?.let { photo.timestampMillis>=it }==true &&
 							live.trip.samples.lastOrNull()?.timestampMillis?.let { photo.timestampMillis<=it }==true)
 							photo.copy(matchedSamplePosition=journeyStore.matchPhotoPosition(live.trip,photo.timestampMillis)) else photo
 					} else uiState.photos
 					val photosChanged=newPhotos!=uiState.photos
-					uiState = uiState.copy(liveState = live, batteryHistory = live.battery,
+					uiState = uiState.copy(liveState = live, batteryHistory = if (live.trip == null) uiState.batteryHistory else live.battery,
 						showTrackPoints = if (live.running && uiState.sessionMode != FlightSessionMode.LIVE) true else uiState.showTrackPoints,
 						simulatedJourney = live.simulation,
 						recordingPolicy=live.policy,
 						photos=newPhotos,journeyDirty=uiState.journeyDirty || photosChanged,
-						trip = if (live.running && uiState.sessionMode == FlightSessionMode.LIVE && uiState.trip?.recordedSource != null)
-                            live.trip?.let { uiState.trip?.copy(recordedSource = it) } ?: uiState.trip
-                            else live.trip ?: uiState.trip,
+						trip = when {
+							live.trip == null || live.trip === uiState.trip?.recording() -> uiState.trip
+							live.running && uiState.sessionMode == FlightSessionMode.LIVE && uiState.trip?.recordedSource != null ->
+								uiState.trip?.copy(recordedSource = live.trip)
+							else -> live.trip
+						},
 						sessionMode = if (live.running) FlightSessionMode.LIVE else FlightSessionMode.REPLAY,
 						journeyMessage = live.error ?: uiState.journeyMessage)
 					if(photosChanged)schedulePhotoPersistence()
 					if (live.running) rebuildLiveTimeline(live)
+					if (!live.running && !live.simulation && live.trip?.samples.isNullOrEmpty() &&
+						uiState.trip?.recording()?.samples.isNullOrEmpty()) {
+						replayEngine = null
+						uiState = uiState.copy(sessionMode = FlightSessionMode.PREPARE, snapshot = null,
+							liveTimeline = null, browsingLiveTimeline = false, replayPlaying = false,
+							page = if (uiState.page == FlightPage.LIVE) FlightPage.PREPARE else uiState.page)
+					}
 					if (!live.running && live.trip?.samples?.isNotEmpty()==true) {
 						val visible = replayFlightTrip(live.trip, uiState.ignoredTimeRanges, uiState.automaticFlightTimes, uiState.restoredTimeRanges, uiState.plan.preparation ?: FlightPreparation())
 						replayEngine = visible.takeIf { it.samples.isNotEmpty() }?.let { FlightReplayEngine(it) }
@@ -501,7 +510,10 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 	}
 
 	/** One local write path for recorded journals and plans, including plans without GPS fixes. */
-	private suspend fun saveLocalJournal(expectedId: String? = uiState.journeyId): FlightJourney = preparationSaveMutex.withLock {
+	private suspend fun saveLocalJournal(
+		expectedId: String? = uiState.journeyId,
+		offlineRequest: FlightOfflineAssets = FlightOfflineAssets(),
+	): FlightJourney = preparationSaveMutex.withLock {
 		// A queued autosave must not write into a different journal opened in the meantime.
 		if (uiState.journeyId != expectedId) throw CancellationException("Journal changed before save")
 		uiState = uiState.copy(savingJourney = true)
@@ -517,28 +529,16 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 				trip = (if (source.previewingPlan) simulationOriginal?.trip else source.trip?.recording())
 					?: recordedFlightTrip(name, emptyList()),
 				flightSpans = source.flightSpans, photos = source.photos,
-				offlineAssets = source.offlineAssets, batteryHistory = source.batteryHistory,
+				offlineAssets = source.offlineAssets, offlineRequest = offlineRequest, batteryHistory = source.batteryHistory,
 				simulation = source.simulatedJourney,
 				ignoredTimeRanges = source.ignoredTimeRanges, automaticFlightTimes = source.automaticFlightTimes, restoredTimeRanges = source.restoredTimeRanges
 			)
-			val saved = withContext(Dispatchers.IO) { journeyStore.saveActiveRecordingMetadata(journey) }
-			val savedVisibleTrip = if (source.previewingPlan) null else withContext(Dispatchers.Default) {
-				if (source.sessionMode == FlightSessionMode.LIVE) saved.trip else replayFlightTrip(saved.trip, source.ignoredTimeRanges, source.automaticFlightTimes, source.restoredTimeRanges, source.plan.preparation ?: FlightPreparation())
+			val (saved, summary) = withContext(Dispatchers.IO) {
+				val stored = journeyStore.saveActiveRecordingMetadata(journey)
+				stored to stored.toLibrarySummary()
 			}
 			if (uiState.journeyId == source.journeyId) {
-				val changed = !uiState.hasSameJournalContentAs(source,
-					includeTrip = !source.previewingPlan && source.sessionMode != FlightSessionMode.LIVE,
-					includeMeasurements = source.sessionMode != FlightSessionMode.LIVE)
-				uiState = uiState.copy(
-					journeyName = if (uiState.journeyName == source.journeyName) saved.name else uiState.journeyName,
-					journeyCreatedAtMillis = saved.createdAtMillis,
-					trip = if (uiState.previewingPlan || uiState.trip !== source.trip) uiState.trip
-						else savedVisibleTrip,
-					offlineAssets = saved.offlineAssets, journeyDirty = changed, journeySaveError = null,
-					savedJourneys = (uiState.savedJourneys.filterNot { it.id == saved.id } +
-						saved.toLibrarySummary())
-						.sortedByDescending { it.updatedAtMillis }
-				)
+				uiState = uiState.afterJournalSave(source, saved, summary)
 			}
 			saved
 		} finally {
@@ -623,7 +623,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 	}
 
 	fun startNewLive() {
-		if (liveStartJob?.isActive == true || uiState.loadingTrip) return
+		if (uiState.loadingTrip) return
 		runJournalNavigation {
 			savePendingLocalChanges()
 			policySaveJob?.join()
@@ -924,47 +924,38 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 	}
 
 	fun startLive() {
-		if (liveStartJob?.isActive == true || uiState.loadingTrip) return
-		var operation = journalOperations.capture()
-		FlightNetworkAccess.release(offlineOwner)
-		uiState = uiState.copy(offlineSimulation=false)
-		simulationJob?.cancel()
-		if(uiState.previewingPlan) {
-			uiState=uiState.copy(trip=simulationOriginal?.trip,previewingPlan=false,snapshot=null)
-			simulationOriginal=null
-		}
+		if (uiState.loadingTrip) return
 		val active=FlightRecordingService.state.value
 		if(active.running && !active.simulation && active.journeyId!=null) { openJourney(active.journeyId); return }
-		liveStartJob = viewModelScope.launch {
-			try {
-				policySaveJob?.join()
-				if (!journalOperations.isCurrent(operation)) return@launch
-				val sourceId = uiState.journeyId
-				val phase = withContext(Dispatchers.IO) {
-					sourceId?.let { FlightRecordingStore(app, it).readState().phase } ?: FlightTrackingPhase.WAITING
-				}
-				if (!journalOperations.isCurrent(operation) || uiState.journeyId != sourceId) return@launch
-				if (FlightWorkPolicy.needsNewRecordingJournal(uiState.simulatedJourney,
-					!uiState.trip?.samples.isNullOrEmpty(), phase)) {
-					// Reusing a completed journey means repeating its plan, never overwriting measurements/photos.
-					saveLocalJournal()
-					if (!journalOperations.isCurrent(operation)) return@launch
-					journalOperations.invalidate()
-					operation = journalOperations.capture()
-					uiState=uiState.copy(journeyId=null,journeyCreatedAtMillis=null,trip=null,photos=emptyList(),
-						batteryHistory=emptyList(),flightSpans=emptyList(),ignoredTimeRanges=emptyList(),automaticFlightTimes=true,restoredTimeRanges=emptyList(),previewingPlan=false,simulatedJourney=false,
-						journeyName=if(uiState.simulatedJourney) FlightJourneyNaming.route(uiState.plan) else uiState.journeyName)
-				}
-				val prepared=saveLocalJournal()
-				if (!journalOperations.isCurrent(operation) || uiState.journeyId != prepared.id) return@launch
-				startSavedLive(prepared)
-			} catch(e:CancellationException) { throw e }
-			catch(e:Exception) {
-				if (!journalOperations.isCurrent(operation)) return@launch
-				val message = e.message ?: e.javaClass.simpleName
-				uiState=uiState.copy(journeyMessage=message,
-					liveState=uiState.liveState.copy(journeyId=uiState.journeyId, running=false, error=message))
+		runJournalNavigation {
+			val operation = journalOperations.capture()
+			policySaveJob?.join()
+			val sourceId = uiState.journeyId
+			val phase = withContext(Dispatchers.IO) {
+				sourceId?.let { FlightRecordingStore(app, it).readState().phase } ?: FlightTrackingPhase.WAITING
 			}
+			if (!journalOperations.isCurrent(operation)) return@runJournalNavigation
+			val prepared = if (uiState.needsNewRecordingJournal(phase)) {
+				// Flush only outstanding edits. Keep the selected journal intact if creating its repeat fails.
+				savePendingLocalChanges()
+				if (!journalOperations.isCurrent(operation)) return@runJournalNavigation
+				val repeat = uiState.newRecordingJournal(UUID.randomUUID().toString(), System.currentTimeMillis())
+				val saved = withContext(Dispatchers.IO) { journeyStore.save(repeat) }
+				if (!journalOperations.isCurrent(operation)) return@runJournalNavigation
+				applyJourney(saved, details = true)
+				uiState = uiState.copy(savedJourneys = listOf(saved.toLibrarySummary()) + uiState.savedJourneys.filterNot { it.id == saved.id })
+				saved
+			} else {
+				val saved = saveLocalJournal()
+				if (!journalOperations.isCurrent(operation)) return@runJournalNavigation
+				saved
+			}
+			FlightNetworkAccess.release(offlineOwner)
+			simulationJob?.cancel()
+			simulationOriginal = null
+			uiState = uiState.copy(offlineSimulation = false, previewingPlan = false, trip = prepared.trip,
+				savingPreparation = false, simulationLoading = false)
+			startSavedLive(prepared)
 		}
 	}
 
@@ -977,23 +968,21 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 			snapshot = null, liveState = FlightLiveState(journeyId = journey.id))
 	}
 
-	private var liveStartJob: Job? = null
-
 	fun startLiveSimulation() {
 		if (uiState.simulationLoading || uiState.loadingTrip) return
 		if (FlightRecordingService.state.value.running) {
 			uiState=uiState.copy(journeyMessage=app.getString(net.osmand.plus.R.string.flight_live_already_running))
 			return
 		}
-		val source = uiState
-		if (!FlightOfflinePreparation.canSimulate(source.plan) && (source.trip?.samples?.size ?: 0) < 2) return
-		val operation = journalOperations.capture()
-		uiState=uiState.copy(simulationLoading=true,simulationError=null)
-		viewModelScope.launch {
+		if (!FlightOfflinePreparation.canSimulate(uiState.plan) && (uiState.trip?.recording()?.samples?.size ?: 0) < 2) return
+		runJournalNavigation {
+			val operation = journalOperations.capture()
+			uiState=uiState.copy(simulationLoading=true,simulationError=null)
 			var createdId: String? = null
 			try {
 				savePendingLocalChanges()
-				if (!journalOperations.isCurrent(operation)) return@launch
+				if (!journalOperations.isCurrent(operation)) return@runJournalNavigation
+				val source = uiState
 				val now=System.currentTimeMillis()
 				val copy=FlightJourney("simulation_${UUID.randomUUID()}",
 					app.getString(net.osmand.plus.R.string.flight_immersion_name,source.journeyName),now,now,
@@ -1001,7 +990,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 					if(source.previewingPlan) recordedFlightTrip("",emptyList()) else source.trip?.recording() ?: recordedFlightTrip("",emptyList()),
 					emptyList(),emptyList(),source.offlineAssets,simulation=true)
 				val saved=withContext(Dispatchers.IO) { journeyStore.save(copy) }
-				if (!journalOperations.isCurrent(operation)) return@launch
+				if (!journalOperations.isCurrent(operation)) return@runJournalNavigation
 				createdId = saved.id
 				setOfflineSimulation(true)
 				applyJourney(saved)
@@ -1016,6 +1005,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 					uiState=uiState.copy(simulationLoading=false,simulationError=e.message,
 						sessionMode=FlightSessionMode.REPLAY,page=FlightPage.MAP)
 				} else if (journalOperations.isCurrent(operation)) {
+					abandonJournalNavigationWork()
 					uiState=uiState.copy(simulationLoading=false,simulationError=e.message)
 				}
 			}
@@ -1081,7 +1071,10 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 		val trip = pendingDuplicateTrip ?: return
 		pendingDuplicateTrip = null
 		uiState = uiState.copy(duplicateJourneyWarning = null)
-		applyImportedTrip(trip)
+		runJournalNavigation {
+			savePendingLocalChanges()
+			applyImportedTrip(trip)
+		}
 	}
 
 	fun dismissDuplicateImport() {
@@ -1089,13 +1082,17 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 		uiState = uiState.copy(duplicateJourneyWarning = null)
 	}
 
-	private fun applyImportedTrip(trip: FlightTrip) {
+	private suspend fun applyImportedTrip(trip: FlightTrip) {
+		val replay = prepareReplay(trip, emptyList(), true, emptyList(), FlightPreparation())
 		pendingDuplicateTrip = null
-		uiState = uiState.copy(simulatedJourney = false)
+		resetJournalTools()
+		uiState = uiState.forImportedTrack(
+			app.getString(net.osmand.plus.R.string.flight_plan_departure),
+			app.getString(net.osmand.plus.R.string.flight_plan_arrival))
 		// Offline verification is an explicit test, not an implicit side effect of importing a GPX.
 		setOfflineSimulation(false)
 		applyReplayTrip(
-			trip = trip,
+			replay = replay,
 			journeyId = null,
 			journeyName = trip.name,
 			journeyCreatedAtMillis = System.currentTimeMillis(),
@@ -1108,8 +1105,13 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 		schedulePhotoPersistence()
 	}
 
-	private fun applyJourney(journey: FlightJourney, details: Boolean = false) {
+	private suspend fun applyJourney(journey: FlightJourney, details: Boolean = false) {
+		// Prepare expensive geometry before publishing any part of the new selection.
+		val replay = if (journey.trip.samples.isEmpty() && !journey.simulation) null else
+			prepareReplay(journey.trip, journey.ignoredTimeRanges, journey.automaticFlightTimes,
+				journey.restoredTimeRanges, journey.plan.preparation ?: FlightPreparation())
 		journalOperations.invalidate()
+		resetJournalTools()
 		simulationJob?.cancel(); liveTimelineJob?.cancel(); liveCursorMillis=null
 		simulationOriginal=null
 		if(journey.id!=uiState.journeyId)livePredictor.reset()
@@ -1129,7 +1131,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 			} catch(e:CancellationException) { throw e }
 			catch(e:Exception) { if(uiState.journeyId==journey.id) uiState=uiState.copy(scheduleError=e.message ?: "schedule_failed") }
 		}
-		if (journey.trip.samples.isEmpty() && !journey.simulation) {
+		if (replay == null) {
 			simulationOriginal=journey
 			val name=FlightJourneyNaming.updated(journey.name,journey.plan,journey.plan)
 			uiState=uiState.copy(page=if (details) FlightPage.DETAIL else FlightPage.PREPARE,sessionMode=FlightSessionMode.PREPARE,
@@ -1147,7 +1149,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 			return
 		}
 		applyReplayTrip(
-			trip = journey.trip,
+			replay = replay,
 			journeyId = journey.id,
 			journeyName = journey.name,
 			journeyCreatedAtMillis = journey.createdAtMillis,
@@ -1178,8 +1180,25 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 		}
 	}
 
+	private class PreparedReplay(val trip: FlightTrip, val engine: FlightReplayEngine?, val profile: FlightProfile)
+
+	private suspend fun prepareReplay(trip: FlightTrip, ignored: List<FlightTimeRange>, automatic: Boolean,
+		restored: List<FlightTimeRange>, preparation: FlightPreparation): PreparedReplay {
+		val operation = journalOperations.capture()
+		val result = withContext(Dispatchers.Default) {
+			val raw = trip.recording()
+			val withBearings = if (raw.samples.all { it.bearingDegrees != null }) raw
+				else raw.copy(samples = FlightTrackMath.fillMissingBearings(raw.samples))
+			val visible = replayFlightTrip(withBearings, ignored, automatic, restored, preparation)
+			PreparedReplay(visible, visible.takeIf { it.samples.isNotEmpty() }?.let { FlightReplayEngine(it) },
+				FlightProfilePlanner.fromTrip(visible))
+		}
+		if (!journalOperations.isCurrent(operation)) throw CancellationException("Flight changed while opening")
+		return result
+	}
+
 	private fun applyReplayTrip(
-		trip: FlightTrip,
+		replay: PreparedReplay,
 		journeyId: String?,
 		journeyName: String,
 		journeyCreatedAtMillis: Long,
@@ -1199,13 +1218,8 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 		simulationOriginal = null
 		liveCursorMillis = null
 		terrainStreamingEngine.reset()
-		// A GPX heading is optional. Resolve it once here for every replay source
-		// (plain GPX, OsmAnd track or saved Flight Journal) so every screen uses
-		// the direction from the current point to the next point in the same leg.
-		val recordedTrip = trip.recording()
-		val resolvedTrip = replayFlightTrip(recordedTrip.copy(samples = FlightTrackMath.fillMissingBearings(recordedTrip.samples)), ignoredTimeRanges, automaticFlightTimes, restoredTimeRanges, uiState.plan.preparation ?: FlightPreparation())
 		val sortedPhotos = photos.sortedWith(PHOTO_TIME_COMPARATOR)
-		replayEngine = resolvedTrip.takeIf { it.samples.isNotEmpty() }?.let { FlightReplayEngine(it) }
+		replayEngine = replay.engine
 		val firstSnapshot = replayEngine?.snapshotAt(0f)
 		uiState = uiState.copy(
 			page = initialPage,
@@ -1214,8 +1228,8 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 			liveTimeline = null,
 			browsingLiveTimeline = false,
 			mapFollowing = true,
-			trip = resolvedTrip,
-			profile = FlightProfilePlanner.fromTrip(resolvedTrip),
+			trip = replay.trip,
+			profile = replay.profile,
 			snapshot = firstSnapshot,
 			windowPhotoOverlay = FlightWindowPhotoOverlay(),
 			terrainDetailFocus = null,
@@ -1248,17 +1262,21 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 		firstSnapshot?.sample?.let(::requestTerrain)
 	}
 
-	private fun abandonJournalNavigationWork() {
+	private fun resetJournalTools() {
         storageCleanupJob?.cancel()
         storageCleanupPlan = null
-        uiState = uiState.copy(storageCleanupBusy = false, storageCleanup = null, storageCleanupError = null)
+        storageJob?.cancel()
         pointingDemand = null
         photoTimeUndo = emptyMap()
-        uiState = uiState.copy(photoTimeUndoAvailable = false)
+        uiState = uiState.copy(storageCleanupBusy = false, storageCleanup = null, storageCleanupError = null,
+            storageUsageLoading = false, storageUsage = null, photoTimeUndoAvailable = false)
+	}
+
+	private fun abandonJournalNavigationWork() {
+		resetJournalTools()
 		// Leaving invalidates old completions even if loading the next flight fails.
 		// Do not leave the retained flight with spinners whose owners can no longer clear them.
 		simulationJob?.cancel()
-		storageJob?.cancel()
 		uiState = uiState.afterAbandonedJournalNavigation()
 	}
 
@@ -1783,7 +1801,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 			}
 			applyJourney(saved, details = true)
 			uiState = uiState.copy(detailReturnPage = FlightPage.JOURNEYS,
-				savedJourneys = (uiState.savedJourneys + saved.toLibrarySummary()).sortedWith(flightDepartureOrder))
+				savedJourneys = (uiState.savedJourneys.filterNot { it.id == saved.id } + saved.toLibrarySummary()).sortedWith(flightDepartureOrder))
 		}
 	}
 
@@ -1911,6 +1929,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 			flightSpans = uiState.flightSpans,
 			ignoredTimeRanges = uiState.ignoredTimeRanges, automaticFlightTimes = uiState.automaticFlightTimes, restoredTimeRanges = uiState.restoredTimeRanges,
 			photos = uiState.photos,
+			simulation = uiState.simulatedJourney,
 			offlineAssets = uiState.offlineAssets,
 			batteryHistory = uiState.batteryHistory
 		)

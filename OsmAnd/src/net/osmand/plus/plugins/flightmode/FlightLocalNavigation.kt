@@ -5,7 +5,7 @@ internal suspend fun <T> openLocalFlight(
     alreadyOpen: Boolean,
     savePending: suspend () -> Unit,
     load: suspend () -> T,
-    apply: (T) -> Unit,
+    apply: suspend (T) -> Unit,
     resume: () -> Unit,
 ) {
     if (alreadyOpen) {

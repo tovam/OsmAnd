@@ -6,6 +6,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FlightOverviewTilesTest {
+    @Test fun overviewDetailIsBoundedAtHighZoomAndWrapsAroundTheDateLine() {
+        val near = flightOverviewTiles(0.0, 179.9999, 500.0, 12)
+        assertEquals(setOf(4095, 0), near.map { it.x }.toSet())
+        for (lat in listOf(0.0, -85.0, 85.0)) {
+            val world = flightOverviewTiles(lat, 179.0, 20_000_000.0, 20)
+            assertTrue(world.size in 1..256)
+            assertTrue(world.all { it.zoom in 4..20 })
+        }
+    }
+
+    @Test fun reducedOverviewKeepsBothEndsOfAConnection() {
+        val points = List(60_000) { FlightSample(it, 0, it * 1000L, 0.0, 0.0, null, null, null, null, excludedBefore = it == 1517) }
+        val reduced = flightOverviewTrack(points)
+        assertTrue(reduced.size <= 1203)
+        assertEquals(points.first(), reduced.first())
+        assertEquals(points.last(), reduced.last())
+        assertTrue(reduced.zipWithNext().any { (a, b) -> a.index == 1516 && b.index == 1517 && b.excludedBefore })
+    }
+
     @Test fun importedTrackPreparationIncludesCoarseBackdropInDownloadAndByteCounts() = runBlocking {
         val samples = listOf(
             FlightSample(0, 0, 1_000, 48.0, 2.0, 1000.0, 200f, 90f, 5f),

@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,7 +82,7 @@ internal fun FlightPhotoTreatmentControls(
     val depth = photo.effectiveImageAdjustments().depthProfile
     var information by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(Color(0xFF172128)).padding(horizontal = 6.dp)) {
-        Row(Modifier.fillMaxWidth().height(30.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             TreatmentAction(stringResource(R.string.flight_dehaze_title), settings.dehaze > 0f) {
                 onShowOriginal(false)
                 onSet(settings.copy(dehaze = if (settings.dehaze > 0f) 0f else .55f))
@@ -92,7 +93,7 @@ internal fun FlightPhotoTreatmentControls(
                     onShowOriginal(false)
                     onSet(settings.copy(dehaze = it))
                 },
-                modifier = Modifier.weight(1f).height(28.dp),
+                modifier = Modifier.weight(1f),
             )
             Text("${(settings.dehaze * 100).toInt()} %", fontSize = 10.sp, color = Color.White)
             TreatmentAction(stringResource(R.string.flight_dehaze_original), showOriginal) {
@@ -150,12 +151,12 @@ internal fun FlightPhotoTreatmentControls(
 @Composable
 private fun TreatmentAction(text: String, selected: Boolean = false, onClick: () -> Unit) {
     Box(
-        Modifier.heightIn(min = 28.dp)
+        Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .background(if (selected) Color(0xFF234656) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 10.sp, color = if (selected) Color(0xFF66C7FF) else Color.LightGray)
+        Text(text, fontSize = 12.sp, color = if (selected) Color(0xFF66C7FF) else Color.LightGray)
     }
 }

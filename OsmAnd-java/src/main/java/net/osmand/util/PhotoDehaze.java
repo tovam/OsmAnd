@@ -5,7 +5,7 @@ import java.util.concurrent.CancellationException;
 
 /** Bounded single-image dehazing in linear light. Geometry is an optional prior, not weather data.
  * Dark-channel prior: He/Sun/Tang, CVPR 2009. Edge refinement: guided filter, ECCV 2010.
- * Implemented here without native libraries or a learned model. Never modifies input pixels. */
+ * Implemented here without native libraries or a learned model. */
 public final class PhotoDehaze {
     private PhotoDehaze() { }
     private static final float[] LINEAR = new float[256];
@@ -82,24 +82,46 @@ public final class PhotoDehaze {
         return (float)Math.exp(-Math.min(-Math.log(.22), strength*tau));
     }
 
+    /** Returns a new image; input pixels are never modified. */
     public static int[] render(int[] pixels, int width, int height, Analysis analysis,
             float[] opticalKm, float amount) {
         requireImage(pixels, width, height);
-        if (!Float.isFinite(amount) || amount <= 0) return pixels.clone();
-        float beta = extinction(analysis, opticalKm);
-        int[] out = new int[pixels.length];
-        for (int y = 0; y < height; y++) {
-            cancelled();
-            double v = (y+.5)*analysis.height/height-.5;
-            for (int x = 0; x < width; x++) {
-                double u = (x+.5)*analysis.width/width-.5;
-                float t = sample(analysis.transmission, analysis.width, analysis.height, u, v, false);
-                float distance = opticalKm == null ? Float.NaN : sample(opticalKm, analysis.width, analysis.height, u, v, true);
-                int i = y*width+x;
-                out[i] = recover(pixels[i], analysis.airlight, transmission(t, distance, beta, amount));
+        int[] out = pixels.clone();
+        new Renderer(analysis, opticalKm, amount).renderRows(out, width, height, 0, height);
+        return out;
+    }
+
+    /** Fit extinction once, then process a reusable strip without copying a full-size image. */
+    public static final class Renderer {
+        private final Analysis analysis;
+        private final float[] opticalKm;
+        private final float amount, beta;
+
+        public Renderer(Analysis analysis, float[] opticalKm, float amount) {
+            this.analysis = analysis;
+            this.amount = amount;
+            beta = Float.isFinite(amount) && amount > 0 ? extinction(analysis, opticalKm) : 0f;
+            this.opticalKm = beta > 0f ? opticalKm : null;
+        }
+
+        /** Overwrite the first rowCount rows of scratch, using full image coordinates. */
+        public void renderRows(int[] scratch, int width, int height, int firstRow, int rowCount) {
+            if (width <= 0 || firstRow < 0 || rowCount <= 0 || (long)firstRow + rowCount > height
+                    || (long)width * rowCount > scratch.length) throw new IllegalArgumentException("Image strip");
+            if (!Float.isFinite(amount) || amount <= 0) return;
+            for (int row = 0; row < rowCount; row++) {
+                cancelled();
+                double v = (firstRow + row + .5) * analysis.height / height - .5;
+                for (int x = 0; x < width; x++) {
+                    double u = (x + .5) * analysis.width / width - .5;
+                    float t = sample(analysis.transmission, analysis.width, analysis.height, u, v, false);
+                    float distance = opticalKm == null ? Float.NaN
+                            : sample(opticalKm, analysis.width, analysis.height, u, v, true);
+                    int i = row * width + x;
+                    scratch[i] = recover(scratch[i], analysis.airlight, transmission(t, distance, beta, amount));
+                }
             }
         }
-        return out;
     }
 
     public static int recover(int pixel, float[] airlight, float transmission) {
@@ -115,7 +137,8 @@ public final class PhotoDehaze {
     /** No interpolation across unknown geometry/sky boundaries. */
     public static float sample(float[] values, int w, int h, double x, double y, boolean masked) {
         x = Math.max(0, Math.min(w-1, x)); y = Math.max(0, Math.min(h-1, y));
-        int x0 = (int)x, y0 = (int)y, x1 = Math.min(w-1,x0+1), y1 = Math.min(h-1,y0+1);
+        // A zero-weight neighbour must not turn a known sample into sky (NaN * 0 is NaN).
+        int x0 = (int)x, y0 = (int)y, x1 = x == x0 ? x0 : x0 + 1, y1 = y == y0 ? y0 : y0 + 1;
         float a = values[y0*w+x0], b = values[y0*w+x1], c = values[y1*w+x0], d = values[y1*w+x1];
         if (masked && (!Float.isFinite(a) || !Float.isFinite(b) || !Float.isFinite(c) || !Float.isFinite(d)))
             return Float.NaN;

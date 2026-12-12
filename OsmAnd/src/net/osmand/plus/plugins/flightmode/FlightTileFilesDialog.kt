@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -13,13 +14,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import net.osmand.plus.R
 
@@ -37,9 +41,30 @@ internal fun FlightTileFilesDialog(
     val rows = coverage?.levels ?: state.offlineQuote?.levelRequirements.orEmpty()
     var scope by rememberSaveable { mutableIntStateOf(0) }
     var source by rememberSaveable { mutableIntStateOf(0) }
-    var precisionMenu by remember { mutableStateOf(false) }
+    var precisionMenu by remember(scope, source) { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
     var free by remember { mutableStateOf<Long?>(null) }
+    var shared by remember { mutableStateOf<FlightTileCatalog.Summary?>(null) }
+    var indexFailed by remember { mutableStateOf(false) }
+    // The library can open Files without a route, in which case there is no corridor observer.
+    FlightResumedEffect(scope, coverage == null) {
+        if (scope != 1 || coverage != null) return@FlightResumedEffect
+        indexFailed = false
+        try {
+            val store = FlightSharedTileStore.get(context)
+            store.ensureIndexed()
+            while (true) {
+                shared = withContext(Dispatchers.IO) { store.catalog.summary() }
+                delay(500)
+            }
+        } catch (_: java.io.IOException) {
+            indexFailed = true
+        }
+    }
+    val sharedLevels = coverage?.sharedLevels ?: shared?.levels.orEmpty()
+    val sharedReady = coverage?.sharedInventoryComplete ?: (shared?.complete == true)
+    val gap = dimensionResource(R.dimen.content_padding_half)
+    val padding = dimensionResource(R.dimen.content_padding_small)
     FlightResumedEffect(state.offlinePreloadStatus.phase) {
         free = withContext(Dispatchers.IO) { context.filesDir.usableSpace }
     }
@@ -73,96 +98,63 @@ internal fun FlightTileFilesDialog(
                     Text(stringResource(R.string.shared_string_close), fontSize = 11.sp)
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                listOf(R.string.flight_files_this_flight, R.string.flight_files_shared)
-                    .forEachIndexed { index, label ->
-                        TextButton(
-                            onClick = { scope = index },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                        ) {
-                            Text(
-                                stringResource(label),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                color =
-                                    if (scope == index) FlightTileColors.accent
-                                    else FlightTileColors.muted,
-                            )
-                        }
+            val scopes = listOf(stringResource(R.string.flight_files_this_flight), stringResource(R.string.flight_files_shared))
+            val sources = listOf(stringResource(R.string.flight_offline_size_satellite), stringResource(R.string.flight_offline_size_terrain))
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = padding)) {
+                if (maxWidth >= dimensionResource(R.dimen.landscape_bottom_sheet_dialog_fragment_width) * 2) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(padding)) {
+                        FlightTileChoices(scopes, scope, { scope = it }, Modifier.weight(1f))
+                        FlightTileChoices(sources, source, { source = it }, Modifier.weight(1f))
                     }
-                Spacer(Modifier.weight(1f))
-                listOf(R.string.flight_offline_size_satellite, R.string.flight_offline_size_terrain)
-                    .forEachIndexed { index, label ->
-                        TextButton(
-                            onClick = { source = index },
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                        ) {
-                            Text(
-                                stringResource(label),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                color =
-                                    if (source == index) FlightTileColors.accent
-                                    else FlightTileColors.muted,
-                            )
-                        }
-                    }
-            }
-            if (scope == 0) {
-                val target =
-                    (state.plan.preparation ?: FlightPreparation()).bands.maxOfOrNull {
-                        if (source == 0) it.satelliteZoom else it.terrainZoom
-                    }
-                Box {
-                    TextButton(
-                        onClick = { precisionMenu = true },
-                        enabled = FlightOfflinePreparation.canSimulate(state.plan),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) {
-                        Text(
-                            stringResource(
-                                R.string.flight_files_download_resolution,
-                                target?.toString() ?: "—",
-                            ),
-                            fontSize = 11.sp,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = precisionMenu,
-                        onDismissRequest = { precisionMenu = false },
-                    ) {
-                        (3..14).forEach { zoom ->
-                            DropdownMenuItem(
-                                text = { Text("z$zoom") },
-                                onClick = {
-                                    precisionMenu = false
-                                    onPrecision(source == 0, zoom)
-                                },
-                            )
-                        }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                        FlightTileChoices(scopes, scope, { scope = it }, Modifier.fillMaxWidth())
+                        FlightTileChoices(sources, source, { source = it }, Modifier.fillMaxWidth())
                     }
                 }
             }
-            if (
-                state.offlineCoverageRefreshing ||
-                    coverage?.sharedInventoryComplete == false && scope == 1
-            )
-                LinearProgressIndicator(
-                    Modifier.fillMaxWidth().height(2.dp),
-                    color = FlightTileColors.accent,
-                )
-            FlightTileInventoryRow(
-                stringResource(R.string.flight_files_level),
-                stringResource(R.string.flight_files_present),
-                stringResource(R.string.flight_files_missing),
-                "?",
-                stringResource(R.string.flight_files_size_short),
-                stringResource(R.string.flight_files_remaining_short),
-            )
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            val failed = if (scope == 0) state.offlineCoverageError != null
+                else !sharedReady && (indexFailed || state.offlineCoverageError != null)
+            val checking = if (scope == 0) state.offlineCoverageRefreshing else !sharedReady
+            if (checking && !failed) LinearProgressIndicator(Modifier.fillMaxWidth(), color = FlightTileColors.accent)
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                state = key(scope, source) { rememberLazyListState() },
+                contentPadding = PaddingValues(padding),
+                verticalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                if (failed) item {
+                    Text(stringResource(R.string.flight_offline_count_failed), color = FlightTileColors.missing)
+                }
                 if (scope == 0) {
                     val levels = rows.filter { it.satellite == (source == 0) }.sortedBy { it.zoom }
-                    if (levels.isEmpty())
+                    if (FlightOfflinePreparation.canSimulate(state.plan)) item {
+                        val target = (state.plan.preparation ?: FlightPreparation()).bands.maxOfOrNull {
+                            if (source == 0) it.satelliteZoom else it.terrainZoom
+                        }
+                        val enabled = flightTileAction(state) != FlightTileAction.PAUSE
+                        Box {
+                            TextButton(onClick = { precisionMenu = true }, enabled = enabled) {
+                                Text(stringResource(R.string.flight_files_download_resolution, target?.toString() ?: "—"))
+                            }
+                            DropdownMenu(
+                                expanded = precisionMenu && enabled,
+                                onDismissRequest = { precisionMenu = false },
+                            ) {
+                                (3..14).forEach { zoom ->
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.flight_tiles_source_level, zoom)) },
+                                        onClick = {
+                                            precisionMenu = false
+                                            onPrecision(source == 0, zoom)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Text(stringResource(R.string.flight_files_target_precision), color = FlightTileColors.muted, fontSize = 12.sp)
+                    }
+                    if (levels.isEmpty() && !failed)
                         item {
                             Text(
                                 stringResource(
@@ -177,32 +169,24 @@ internal fun FlightTileFilesDialog(
                         }
                     items(levels, key = { it.zoom }) { level ->
                         FlightTileInventoryRow(
-                            "z${level.zoom}",
-                            level.present.toString(),
-                            level.missing.toString(),
-                            level.unknown.toString(),
-                            flightTileSize(level.storedBytes),
-                            if (level.estimatedRemainingBytes > 0)
-                                "≈ " + flightTileSize(level.estimatedRemainingBytes)
-                            else "—",
-                            if (level.present > 0) FlightTileColors.complete
-                            else FlightTileColors.muted,
-                            if (level.missing > 0) FlightTileColors.missing
-                            else FlightTileColors.muted,
+                            level.zoom, level.present, level.storedBytes, level,
                         )
                     }
                 } else {
-                    val levels =
-                        coverage
-                            ?.sharedLevels
-                            .orEmpty()
-                            .filter { it.satellite == (source == 0) }
-                            .sortedBy { it.zoom }
-                    if (levels.isEmpty())
+                    val levels = sharedLevels.filter { it.satellite == (source == 0) }.sortedBy { it.zoom }
+                    if (sharedReady) item {
+                        Text(
+                            stringResource(R.string.flight_files_shared_total, sharedLevels.sumOf { it.files },
+                                flightTileSize(sharedLevels.sumOf { it.bytes })),
+                            color = Color.White, fontSize = 14.sp,
+                        )
+                        Text(stringResource(R.string.flight_tiles_shared_note), color = FlightTileColors.muted, fontSize = 12.sp)
+                    }
+                    if (levels.isEmpty() && !failed)
                         item {
                             Text(
                                 stringResource(
-                                    if (coverage?.sharedInventoryComplete == true)
+                                    if (sharedReady)
                                         R.string.flight_tiles_no_source_files
                                     else R.string.flight_tiles_inventory_pending
                                 ),
@@ -212,15 +196,7 @@ internal fun FlightTileFilesDialog(
                             )
                         }
                     items(levels, key = { it.zoom }) { level ->
-                        FlightTileInventoryRow(
-                            "z${level.zoom}",
-                            level.files.toString(),
-                            "—",
-                            "—",
-                            flightTileSize(level.bytes),
-                            "—",
-                            FlightTileColors.complete,
-                        )
+                        FlightTileInventoryRow(level.zoom, level.files, level.bytes)
                     }
                 }
             }
@@ -228,11 +204,11 @@ internal fun FlightTileFilesDialog(
                 Text(
                     stringResource(R.string.flight_tiles_free_size, flightTileSize(it)),
                     color = FlightTileColors.muted,
-                    fontSize = 10.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = padding, vertical = gap),
                 )
             }
-            if (scope == 0) FlightTileDownloadBar(state, onDownload, onPause)
+            if (scope == 0) FlightTileDownloadBar(state, onDownload, onPause, Modifier.padding(horizontal = padding))
         }
         if (help)
             AlertDialog(
@@ -255,42 +231,36 @@ internal fun FlightTileFilesDialog(
 
 @Composable
 private fun FlightTileInventoryRow(
-    zoom: String,
-    present: String,
-    missing: String,
-    unknown: String,
-    stored: String,
-    remaining: String,
-    presentColor: Color = FlightTileColors.muted,
-    missingColor: Color = FlightTileColors.muted,
+    zoom: Int,
+    present: Int,
+    stored: Long,
+    required: FlightOfflineLevelCoverage? = null,
 ) {
-    Row(
-        Modifier.fillMaxWidth().height(30.dp).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        listOf(
-                zoom to 0.65f,
-                present to 1f,
-                missing to 1f,
-                unknown to 0.55f,
-                stored to 1.2f,
-                remaining to 1.25f,
+    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+        Text(stringResource(R.string.flight_tiles_source_level, zoom), color = Color.White,
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(dimensionResource(R.dimen.content_padding_half))) {
+            Text(
+                stringResource(R.string.flight_files_saved_count, present),
+                color = if (present > 0) FlightTileColors.complete else FlightTileColors.muted,
+                fontSize = 13.sp, modifier = Modifier.weight(1f),
             )
-            .forEachIndexed { index, (value, weight) ->
-                Text(
-                    value,
-                    color =
-                        when (index) {
-                            1 -> presentColor
-                            2 -> missingColor
-                            else -> FlightTileColors.muted
-                        },
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(weight),
-                )
+            Text(flightTileSize(stored), color = Color.White, fontSize = 13.sp)
+        }
+        if (required != null) {
+            if (required.unknown > 0) {
+                Text(stringResource(R.string.flight_tiles_unchecked_label) + " · ${required.unknown}",
+                    color = FlightTileColors.checking, fontSize = 13.sp)
             }
+            if (required.missing > 0) {
+                Text(stringResource(R.string.flight_files_missing_count, required.missing),
+                    color = FlightTileColors.missing, fontSize = 13.sp)
+            }
+            if (required.estimatedRemainingBytes > 0) {
+                Text(stringResource(R.string.flight_tiles_remaining_short, flightTileSize(required.estimatedRemainingBytes)),
+                    color = FlightTileColors.muted, fontSize = 13.sp)
+            }
+        }
     }
     HorizontalDivider(color = FlightTileColors.muted.copy(alpha = 0.12f))
 }

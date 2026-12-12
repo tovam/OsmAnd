@@ -6,7 +6,8 @@ import kotlin.math.*
 internal fun flightAircraftMapTarget(
     latitude: Double, longitude: Double, height: Float, elevation: Float, azimuth: Float,
 ): Pair<Double, Double> {
-    if (!height.isFinite() || !elevation.isFinite() || !azimuth.isFinite() || elevation >= 89.99f)
+    // Keep the orthographic cutover in sync with FlightMapProjection::useOrthographic.
+    if (!height.isFinite() || !elevation.isFinite() || !azimuth.isFinite() || elevation >= 89.999f)
         return latitude to longitude
     val lat = Math.toRadians(latitude.coerceIn(-85.05112878, 85.05112878))
     val distance = height / tan(Math.toRadians(elevation.coerceAtLeast(5f).toDouble()))

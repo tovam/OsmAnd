@@ -320,7 +320,23 @@ class FlightRecordingService : Service(), LocationListener {
                 return@post
             }
             try {
-                journey = FlightJourneyStore(this).load(id)
+                val journals = FlightJourneyStore(this)
+                store = FlightRecordingStore(this, id)
+                tracking = store!!.readState().copy(slowSinceMillis = null)
+                if (tracking.phase == FlightTrackingPhase.LANDED || tracking.phase == FlightTrackingPhase.STOPPED) {
+                    // A process death between writing terminal state and publishing the journal
+                    // leaves the sticky restart pointing at a completed recorder. Finish it once.
+                    if (prefs.getString("active", null) == id) {
+                        val finished = journals.finishRecording(id)
+                        FlightScheduleManager.cancel(this, id)
+                        prefs.edit().remove("active").apply()
+                        updates.value = FlightLiveState(id, finished.trip, finished.trip.samples.lastOrNull(),
+                            tracking, finished.batteryHistory, simulation = finished.simulation)
+                    }
+                    stopSelf()
+                    return@post
+                }
+                journey = journals.load(id, startingRecorder = !simulatedStart)
                 if (simulatedStart) {
                     check(journey!!.simulation) { "Simulation requires a separate test journal" }
                     simulation =
@@ -332,7 +348,7 @@ class FlightRecordingService : Service(), LocationListener {
                     simulationClock = FlightSimulationClock(simulation!!.beginning)
                     nextSimulatedFix = simulation!!.beginning
                     journey =
-                        FlightJourneyStore(this)
+                        journals
                             .save(
                                 journey!!.copy(
                                     plan = simulation!!.activePlan,
@@ -341,20 +357,10 @@ class FlightRecordingService : Service(), LocationListener {
                             )
                     FlightNetworkAccess.block(ownerToken).forEach { runCatching { it() } }
                 }
-                store = FlightRecordingStore(this, id)
-                tracking = store!!.readState().copy(slowSinceMillis = null)
-                if (
-                    tracking.phase == FlightTrackingPhase.LANDED ||
-                        tracking.phase == FlightTrackingPhase.STOPPED
-                ) {
-                    prefs.edit().remove("active").apply()
-                    updates.value = updates.value.copy(running = false)
-                    stopSelf()
-                    return@post
-                }
-                val recorded = store!!.samplesAndBattery()
-                samples = FlightRecordedHistory(recorded.first)
-                battery = recorded.second.toMutableList()
+                // load already validated and merged the append-only log. Never reopen it here.
+                val recorded = requireNotNull(journey)
+                samples = FlightRecordedHistory(recorded.trip.samples)
+                battery = recorded.batteryHistory.toMutableList()
                 if (tracking.baselineAltitude == null)
                     tracking =
                         tracking.copy(
@@ -501,15 +507,6 @@ class FlightRecordingService : Service(), LocationListener {
                     keepRecordingAfterLanding = !simulatedStart && plan.requiresManualRecordingStop(),
                 )
             val elapsed = SystemClock.elapsedRealtime()
-            if (
-                previousState.phase != tracking.phase ||
-                    previousState.baselineAltitude != tracking.baselineAltitude ||
-                    previousState.slowSinceMillis != tracking.slowSinceMillis ||
-                    elapsed - lastStateSave >= 30_000
-            ) {
-                store!!.writeState(tracking)
-                lastStateSave = elapsed
-            }
             val previous = samples.lastOrNull()
             val normalDecision =
                 FlightRecordingDecisions.decide(
@@ -552,6 +549,17 @@ class FlightRecordingService : Service(), LocationListener {
             if (record) {
                 store!!.append(sample)
                 samples.append(sample)
+            }
+            // A crash must never leave a terminal phase ahead of its durable landing fix.
+            // stopRecording writes the terminal state after flushing the last measurement.
+            if (tracking.phase != FlightTrackingPhase.LANDED &&
+                (previousState.phase != tracking.phase ||
+                    previousState.baselineAltitude != tracking.baselineAltitude ||
+                    previousState.slowSinceMillis != tracking.slowSinceMillis ||
+                    elapsed - lastStateSave >= 30_000)
+            ) {
+                store!!.writeState(tracking)
+                lastStateSave = elapsed
             }
             updates.value =
                 updates.value.copy(
@@ -793,17 +801,7 @@ class FlightRecordingService : Service(), LocationListener {
         // Merge the append-only recording into the current metadata, retaining photo edits made by
         // the UI.
         journey?.let { j ->
-            runCatching {
-                    FlightJourneyStore(this).update(j.id) {
-                        it.copy(
-                            updatedAtMillis = System.currentTimeMillis(),
-                            plan =
-                                it.plan.copy(
-                                    preparation = it.plan.preparation?.copy(automatic = false)
-                                ),
-                        )
-                    }
-                }
+            runCatching { FlightJourneyStore(this).finishRecording(j.id) }
                 .onFailure { updates.value = updates.value.copy(error = it.message) }
         }
         updates.value = updates.value.copy(running = false, tracking = tracking)

@@ -31,12 +31,16 @@ public final class GitHubAppRelease {
 	}
 
 	public static GitHubAppRelease latestNewer(JSONArray releases, long installedVersion) {
+		GitHubAppRelease latest = latestInstallable(releases);
+		return latest != null && latest.versionCode > installedVersion ? latest : null;
+	}
+
+	public static GitHubAppRelease latestInstallable(JSONArray releases) {
 		GitHubAppRelease best = null;
 		for (int index = 0; index < releases.length(); index++) {
 			JSONObject json = releases.optJSONObject(index);
 			GitHubAppRelease release = json == null ? null : parse(json);
-			if (release != null && release.versionCode > installedVersion
-					&& (best == null || release.versionCode > best.versionCode)) {
+			if (release != null && (best == null || release.versionCode > best.versionCode)) {
 				best = release;
 			}
 		}

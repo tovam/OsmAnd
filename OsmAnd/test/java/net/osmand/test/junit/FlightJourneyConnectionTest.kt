@@ -34,6 +34,22 @@ class FlightJourneyConnectionTest {
     }
 
     @Test
+    fun importedExclusionsCannotHideTheOtherFlightAndSegmentNamesSurvive() {
+        val a = journey("a", "A", "B", 1_000, 40.0)
+        val b = journey("b", "B", "C", 9_000, 41.0)
+        val first = a.copy(trip = a.trip.copy(legs = listOf(a.trip.legs.single().copy(name = "Outbound"))),
+            ignoredTimeRanges = listOf(FlightTimeRange(2_000, 20_000)))
+        val second = b.copy(trip = b.trip.copy(legs = listOf(b.trip.legs.single().copy(name = "Return"))),
+            ignoredTimeRanges = listOf(FlightTimeRange(1, 9_000)))
+        val merged = requireNotNull(connectFlightJourneys(first, second, "new", 11_000, "B", "Departure", "Arrival"))
+        assertEquals(listOf("Outbound", "Return"), merged.trip.legs.map { it.name })
+        assertEquals(listOf(FlightTimeRange(2_000, 9_000)), merged.ignoredTimeRanges)
+        val replay = replayFlightTrip(merged.trip, merged.ignoredTimeRanges, false)
+        assertEquals(listOf(1_000L, 10_000L), replay.samples.map { it.timestampMillis })
+        assertEquals(4, replay.recording().samples.size)
+    }
+
+    @Test
     fun refusesOverlappingOrReversedRecordings() {
         val first = journey("a", "A", "B", 1_000, 40.0)
         val second = journey("b", "B", "C", 1_500, 41.0)

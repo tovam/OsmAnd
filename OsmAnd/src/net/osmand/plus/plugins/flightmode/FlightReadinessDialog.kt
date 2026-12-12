@@ -27,8 +27,9 @@ internal fun FlightReadinessDialog(state: FlightUiState, onDismiss: () -> Unit,
         freeBytes = withContext(Dispatchers.IO) { context.filesDir.usableSpace }
         now = System.currentTimeMillis()
     }
-    val automatic = state.scheduledStartMillis != null || state.plan.preparation?.automatic == true
-    val permissionsReady = statuses.filter { automatic || it.label == R.string.flight_plan_permission_gps }.all { it.granted }
+    val automatic = state.scheduledStartMillis != null || state.localSchedules[state.journeyId] != null
+    val required = statuses.filter { automatic || it.label == R.string.flight_plan_permission_gps }
+    val permissionsReady = required.all { it.granted }
     val report = FlightReadiness.evaluate(state, permissionsReady, freeBytes, now)
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(stringResource(if (report.ready) R.string.flight_readiness_ready else R.string.flight_readiness_title)) },
@@ -39,17 +40,21 @@ internal fun FlightReadinessDialog(state: FlightUiState, onDismiss: () -> Unit,
                 stringResource(R.string.flight_readiness_edit), onItinerary)
             ReadinessLine(stringResource(R.string.flight_readiness_permissions), report.permissions,
                 stringResource(if (report.permissions) R.string.flight_readiness_permissions_ok else R.string.flight_readiness_permissions_missing),
-                stringResource(R.string.flight_plan_permissions), onPermissions)
-            statuses.filter { !it.granted }.forEach { Text(stringResource(it.label), fontSize = 11.sp) }
+                stringResource(R.string.flight_readiness_manage), onPermissions)
+            required.filter { !it.granted }.forEach { Text(stringResource(it.label), fontSize = 12.sp) }
             ReadinessLine(stringResource(R.string.flight_readiness_offline), report.offlineVerified,
-                state.offlinePreloadStatus.message ?: stringResource(if (report.offlineVerified)
+                state.offlinePreloadStatus.message?.takeUnless { state.offlinePreloadStatus.phase == FlightTerrainPhase.READY } ?: stringResource(if (report.offlineVerified)
                     R.string.flight_readiness_offline_ok else R.string.flight_readiness_offline_missing),
                 stringResource(R.string.flight_readiness_verify), onOffline)
             ReadinessLine(stringResource(R.string.flight_readiness_storage), report.storage,
                 if (freeBytes < 0) stringResource(R.string.flight_readiness_checking) else stringResource(R.string.flight_readiness_free, formatStorageBytes(freeBytes)),
                 stringResource(R.string.flight_readiness_manage), onStorage)
             ReadinessLine(stringResource(R.string.flight_readiness_schedule), report.scheduled,
-                stringResource(if (report.scheduled) R.string.flight_readiness_schedule_ok else R.string.flight_readiness_schedule_manual),
+                stringResource(when {
+                    report.scheduled -> R.string.flight_readiness_schedule_ok
+                    !state.localSchedulesLoaded -> R.string.flight_library_gps_unchecked
+                    else -> R.string.flight_readiness_schedule_manual
+                }),
                 stringResource(R.string.flight_readiness_schedule_action), onSchedule)
         } },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shared_string_close)) } })
@@ -57,11 +62,10 @@ internal fun FlightReadinessDialog(state: FlightUiState, onDismiss: () -> Unit,
 
 @Composable
 private fun ReadinessLine(title: String, ready: Boolean, detail: String, action: String, onAction: () -> Unit) {
-    Row(Modifier.fillMaxWidth()) {
-        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-            Text("${if (ready) "✓" else "○"} $title", fontSize = 13.sp)
-            Text(detail, fontSize = 12.sp)
-        }
+    Column(Modifier.fillMaxWidth()) {
+        Text("${if (ready) "✓" else "○"} $title", style = MaterialTheme.typography.titleSmall)
+        Text(detail, style = MaterialTheme.typography.bodyMedium)
         TextButton(onClick = onAction) { Text(action, fontSize = 12.sp) }
+        HorizontalDivider()
     }
 }

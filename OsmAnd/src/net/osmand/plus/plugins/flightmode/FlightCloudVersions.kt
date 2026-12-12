@@ -39,8 +39,11 @@ internal data class FlightLibraryRow(
         if (!serverVerified) return FlightVersionState.UNVERIFIED
         if (remote == null) return FlightVersionState.NOT_SENT
         if (local == null) return FlightVersionState.SERVER_ONLY
-        val localChanged = localDirty || binding?.localUpdatedAt != local.updatedAtMillis
         val remoteChanged = binding?.revision != remote.revision
+        // A recorder append can precede the next metadata save. Compare counts only against the
+        // bound revision: a different server revision may itself explain the difference.
+        val localChanged = localDirty || binding?.localUpdatedAt != local.updatedAtMillis ||
+            (!remoteChanged && local.sampleCount != remote.samples)
         return when {
             remoteChanged && localChanged -> FlightVersionState.BOTH_CHANGED
             remoteChanged -> FlightVersionState.SERVER_CHANGED
@@ -71,10 +74,12 @@ internal fun flightCloudRows(
     bindings: List<FlightCloudBinding>,
 ): List<FlightLibraryRow> {
     val used = mutableSetOf<String>()
+    val bindingsByLocalId = bindings.associateBy { it.localId }
+    val remoteById = remote.associateBy { it.id }
     val rows =
         local.map { journal ->
-            val binding = bindings.firstOrNull { it.localId == journal.id }
-            val entry = remote.firstOrNull { it.id == (binding?.remoteId ?: journal.id) }
+            val binding = bindingsByLocalId[journal.id]
+            val entry = remoteById[binding?.remoteId ?: journal.id]
             // A recorded server version must also appear in Past, even if this phone still has its
             // plan.
             if (entry != null && (entry.samples == 0) == (journal.sampleCount == 0))

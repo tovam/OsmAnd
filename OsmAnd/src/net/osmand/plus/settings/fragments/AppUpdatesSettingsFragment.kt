@@ -22,7 +22,7 @@ class AppUpdatesSettingsFragment : BaseSettingsFragment(), GitHubAppUpdateManage
     override fun onResume() {
         super.onResume()
         updateManager.addListener(this)
-        updateManager.checkForUpdate()
+        updateManager.checkIfStale()
     }
 
     override fun onPause() {

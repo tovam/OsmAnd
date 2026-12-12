@@ -5,10 +5,11 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import net.osmand.plus.R
 import org.json.JSONObject
 
 /** Append-only measurements; photo edits and metadata saves cannot overwrite a running recorder. */
-internal class FlightRecordingStore(context: Context, id: String) {
+internal class FlightRecordingStore(private val context: Context, id: String) {
     private val root = File(context.filesDir, "flight-recordings").apply { mkdirs() }
     private val safeId = id.also { require(it.matches(Regex("[A-Za-z0-9_-]{1,80}"))) }
     private val events = File(root, "$safeId.jsonl")
@@ -60,7 +61,10 @@ internal class FlightRecordingStore(context: Context, id: String) {
             }
         }
 
-    fun samplesAndBattery(): Pair<List<FlightSample>, List<FlightBatteryPoint>> =
+    private fun inconsistent(cause: Exception? = null) =
+        IOException(context.getString(R.string.flight_recording_inconsistent), cause)
+
+    private fun samplesAndBattery(): Pair<List<FlightSample>, List<FlightBatteryPoint>> =
         synchronized(EVENT_LOCK) {
             FlightRecordingLines.recoverTail(events)
             val samples = mutableListOf<FlightSample>()
@@ -69,33 +73,35 @@ internal class FlightRecordingStore(context: Context, id: String) {
                 events.useLines { rows ->
                     rows.forEach { line ->
                         if (line.isBlank()) return@forEach
-                        val j =
-                            try {
-                                JSONObject(line)
-                            } catch (e: Exception) {
-                                throw IOException(
-                                    "Incomplete flight recording: original measurements preserved",
-                                    e,
+                        try {
+                            val j = JSONObject(line)
+                            require(j.has("sample") != j.has("battery"))
+                            if (j.has("sample")) {
+                                val sample = codec.sampleFromJson(j.getJSONObject("sample"))
+                                require(sample.index == samples.size)
+                                samples += sample
+                            } else {
+                                val point = j.getJSONObject("battery")
+                                battery += FlightBatteryPoint(
+                                    point.getLong("time"), point.getDouble("percent").toFloat(),
+                                    point.getBoolean("charging"),
                                 )
                             }
-                        j.optJSONObject("sample")?.let { samples += codec.sampleFromJson(it) }
-                        j.optJSONObject("battery")?.let {
-                            battery +=
-                                FlightBatteryPoint(
-                                    it.getLong("time"),
-                                    it.getDouble("percent").toFloat(),
-                                    it.getBoolean("charging"),
-                                )
+                        } catch (e: Exception) {
+                            throw inconsistent(e)
                         }
                     }
                 }
             samples to battery
         }
 
-    fun readState(): FlightTrackingState {
-        if (!stateFile.baseFile.exists()) return FlightTrackingState()
+    fun readState(): FlightTrackingState = synchronized(STATE_LOCK) {
+        // AtomicFile.openRead restores legacy .bak files after an interrupted write. A missing
+        // base alone does not mean this is a fresh recording.
+        if (!stateFile.baseFile.exists() && !File(stateFile.baseFile.path + ".bak").exists())
+            return@synchronized FlightTrackingState()
         val j = JSONObject(stateFile.openRead().bufferedReader().use { it.readText() })
-        return FlightTrackingState(
+        FlightTrackingState(
             FlightTrackingPhase.valueOf(j.getString("phase")),
             j.optDouble("baseline").takeIf(Double::isFinite),
             j.optLong("slow").takeIf { it > 0 },
@@ -105,7 +111,7 @@ internal class FlightRecordingStore(context: Context, id: String) {
         )
     }
 
-    fun writeState(state: FlightTrackingState) {
+    fun writeState(state: FlightTrackingState) = synchronized(STATE_LOCK) {
         val j =
             JSONObject()
                 .put("phase", state.phase.name)
@@ -124,17 +130,17 @@ internal class FlightRecordingStore(context: Context, id: String) {
         }
     }
 
-    fun merge(journey: FlightJourney): FlightJourney {
-        if (!events.isFile) return journey
+    fun merge(journey: FlightJourney, startingRecorder: Boolean = false): FlightJourney {
+        // A saved GPX, connected flight or downloaded journal need not have a recorder file.
+        // Opening it is fine; starting a new log at index zero over its measurements is not.
+        if (!events.exists() && !startingRecorder) return journey
+        if (events.exists() && !events.isFile) throw inconsistent()
         val (samples, battery) = samplesAndBattery()
-        return journey.copy(
-            trip =
-                if (samples.isEmpty()) journey.trip else recordedFlightTrip(journey.name, samples),
-            batteryHistory = battery.ifEmpty { journey.batteryHistory },
-        )
+        return mergeFlightRecording(journey, samples, battery) ?: throw inconsistent()
     }
 
     companion object {
         private val EVENT_LOCK = Any()
+        private val STATE_LOCK = Any()
     }
 }

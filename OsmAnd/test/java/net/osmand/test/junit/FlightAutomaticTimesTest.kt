@@ -7,6 +7,32 @@ import org.junit.Test
 class FlightAutomaticTimesTest {
     private val epoch = 1800000000000L
 
+    @Test fun restoreChecksTheWholeScheduleAndNeverStartsAfterTheLastFlight() {
+        val day = 86_400_000L
+        val plan = FlightPreparation(departureMillis = epoch, arrivalMillis = epoch + 60_000L,
+            additionalFlights = listOf(FlightScheduledLeg(epoch + 2 * day, epoch + 3 * day)))
+        assertEquals(plan.startMillis, plan.restoredAlarmTime(epoch - day))
+        assertEquals(epoch + day + 180_000L, plan.restoredAlarmTime(epoch + day + 120_000L))
+        assertFalse(plan.hasRemainingFlight(epoch + 3 * day))
+        assertNull(plan.restoredAlarmTime(epoch + 3 * day))
+        assertNull(FlightPreparation().restoredAlarmTime(epoch))
+    }
+
+    @Test fun missingBearingsRespectStopsAndSegmentBreaksWithoutRepeatedScans() {
+        val point = FlightSample(0, 0, epoch, 0.0, 0.0, null, null, null, null)
+        val points = List(30_000) { point.copy(index = it) } + listOf(
+            point.copy(index = 30_000, longitude = 1.0, bearingDegrees = 33f),
+            point.copy(index = 30_001, longitude = 2.0, excludedBefore = true),
+            point.copy(index = 30_002, longitude = 3.0, legIndex = 1),
+            point.copy(index = 30_003, longitude = 4.0),
+        )
+        val output = FlightTrackMath.fillMissingBearings(points)
+        assertEquals(90f, output.first().bearingDegrees!!, 0.001f)
+        assertEquals(90f, output[29_999].bearingDegrees!!, 0.001f)
+        assertEquals(33f, output[30_000].bearingDegrees!!, 0.001f)
+        assertTrue(output.takeLast(3).all { it.bearingDegrees == null })
+    }
+
     private fun journey(vararg phases: Pair<Int, Float>): FlightTrip {
         val samples = mutableListOf<FlightSample>()
         var longitude = 0.0

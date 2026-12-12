@@ -376,11 +376,11 @@ private fun FlightReliefMapOverlays(
     val ground =
         remember(state.terrainScene) { FlightReliefMapGround(state.terrainScene?.meshes.orEmpty()) }
     val predicted =
-        remember(state.plan, state.liveState.latest, state.sessionMode) {
+        remember(state.plan, state.liveState.latest, state.liveState.tracking.completedFlights, state.sessionMode) {
             if (state.sessionMode == FlightSessionMode.LIVE)
                 state.liveState.latest
                     ?.let {
-                        flightRouteDashes(FlightLiveTimeline.build(state.plan, null, it).samples)
+                        FlightLiveTimeline.mapDashes(state.plan, it, state.liveState.tracking.completedFlights)
                     }
                     .orEmpty()
             else emptyList()

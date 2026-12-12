@@ -22,11 +22,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -81,6 +84,7 @@ internal fun FlightCameraScreen(
     var manualFocus by remember { mutableStateOf(false) }
     var focusStatus by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var lensError by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var saved by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
@@ -150,12 +154,13 @@ internal fun FlightCameraScreen(
             }
         val stateObserver =
             Observer<CameraState> { state ->
+                // Binding starts an asynchronous open. Both shutter paths must also stop on close.
+                capture = image.takeIf { state.type == CameraState.Type.OPEN && state.error == null }
                 if (state.error != null) {
-                    error =
+                    lensError =
                         context.getString(R.string.flight_camera_lens_failed, lens?.title ?: "?") +
                             " (${state.error?.code})"
-                    capture = null
-                } else if (state.type == CameraState.Type.OPEN) capture = image
+                } else if (capture != null) lensError = null
             }
         try {
             if (p != null && cameras.isNotEmpty()) {
@@ -166,7 +171,7 @@ internal fun FlightCameraScreen(
                         .build()
                 bound = p.bindToLifecycle(owner, selector, preview, image)
                 camera = bound
-                capture = image
+                lensError = null
                 error = null
                 focusStatus = null
                 manualFocus = false
@@ -175,7 +180,7 @@ internal fun FlightCameraScreen(
                 bound.cameraControl.setZoomRatio(1f)
             }
         } catch (e: Exception) {
-            error =
+            lensError =
                 context.getString(R.string.flight_camera_lens_failed, lens?.title ?: "?") +
                     "\n" +
                     e.message
@@ -253,7 +258,7 @@ internal fun FlightCameraScreen(
                 },
             )
         previewView.setOnTouchListener { _, event ->
-            if (!currentBusy) {
+            if (!currentBusy && capture != null) {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) usedMultiplePointers = false
                 if (event.pointerCount > 1) usedMultiplePointers = true
                 pinch.onTouchEvent(event)
@@ -381,12 +386,7 @@ internal fun FlightCameraScreen(
                 )
                 PlanAction(stringResource(R.string.shared_string_close), onClose, enabled = !busy)
             }
-            AndroidView(factory = { previewView }, modifier = Modifier.weight(1f).fillMaxWidth())
-            // Bound the control panel: extra manual controls must never squeeze preview/shutter
-            // away.
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = 270.dp).verticalScroll(rememberScrollState())
-            ) {
+            CameraViewfinder(previewView) {
                 Row(Modifier.fillMaxWidth().selectableGroup()) {
                     cameras.indices.forEach { index ->
                         Box(
@@ -404,7 +404,12 @@ internal fun FlightCameraScreen(
                                     selected == index,
                                     enabled = !busy,
                                     role = Role.RadioButton,
-                                    onClick = { selected = index },
+                                    onClick = {
+                                        if (selected != index) {
+                                            capture = null
+                                            selected = index
+                                        }
+                                    },
                                 )
                                 .padding(horizontal = 3.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center,
@@ -441,7 +446,7 @@ internal fun FlightCameraScreen(
                             { changeZoom(it) },
                             valueRange = minZoom..maxZoom,
                             modifier = Modifier.weight(1f),
-                            enabled = !busy,
+                            enabled = capture != null && !busy,
                         )
                 }
                 camera?.let { active ->
@@ -450,7 +455,7 @@ internal fun FlightCameraScreen(
                             FlightCameraControls(
                                 active,
                                 lens,
-                                !busy,
+                                capture != null && !busy,
                                 { manualFocus = it },
                                 { error = it },
                             )
@@ -466,7 +471,7 @@ internal fun FlightCameraScreen(
                     )
                 }
             }
-            error?.let {
+            (lensError ?: error)?.let {
                 Text(
                     it,
                     color = Color(0xFFFFBD39),
@@ -485,8 +490,8 @@ internal fun FlightCameraScreen(
                 enabled = capture != null && !busy,
                 modifier =
                     Modifier.align(Alignment.CenterHorizontally)
-                        .height(52.dp)
-                        .padding(vertical = 3.dp),
+                        .padding(vertical = 3.dp)
+                        .heightIn(min = 48.dp),
                 colors =
                     ButtonDefaults.buttonColors(
                         containerColor = Color.White,
@@ -495,6 +500,38 @@ internal fun FlightCameraScreen(
             ) {
                 Text(stringResource(R.string.flight_camera_shutter))
             }
+        }
+    }
+}
+
+/** The header, messages and shutter are measured first. Share only the remaining space. */
+@Composable
+private fun ColumnScope.CameraViewfinder(
+    previewView: PreviewView,
+    controls: @Composable ColumnScope.() -> Unit,
+) {
+    // Keep PreviewView mounted and manual settings intact when the available bounds change.
+    Layout(
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        content = {
+            AndroidView(factory = { previewView }, modifier = Modifier.clipToBounds())
+            Column(Modifier.verticalScroll(rememberScrollState()), content = controls)
+        },
+    ) { (viewfinder, controlsPanel), constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val sideBySide = width > height && width >= 640.dp.roundToPx()
+        val panelWidth = if (sideBySide) width / 2 else width
+        val panelHeight = if (sideBySide) height else minOf(270.dp.roundToPx(), height / 2)
+        val panel = controlsPanel.measure(Constraints(panelWidth, panelWidth, 0, panelHeight))
+        val preview = viewfinder.measure(
+            if (sideBySide) Constraints.fixed(width - panel.width, height)
+            else Constraints.fixed(width, height - panel.height)
+        )
+        layout(width, height) {
+            preview.placeRelative(0, 0)
+            if (sideBySide) panel.placeRelative(preview.width, 0)
+            else panel.placeRelative(0, preview.height)
         }
     }
 }

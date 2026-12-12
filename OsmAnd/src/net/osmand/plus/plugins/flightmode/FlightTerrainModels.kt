@@ -1,5 +1,12 @@
 package net.osmand.plus.plugins.flightmode
 
+/** Terrarium and satellite sources have a fixed size. Only render composites may be larger. */
+internal fun flightTileHeaderMatches(width: Int, height: Int, zoomDelta: Int = 0): Boolean {
+	if (zoomDelta !in 0..5) return false
+	val edge = 256 shl zoomDelta
+	return width == edge && height == edge
+}
+
 enum class FlightTerrainPhase {
 	IDLE,
 	PLANNING,
@@ -44,7 +51,8 @@ data class FlightTerrainStatus(
 	val textureQueue: Int = 0,
 	val estimatedVisibleGpuBytes: Long = 0L,
 	val zoom: Int? = null,
-	val message: String? = null
+	val message: String? = null,
+	val verifiedManifestId: String? = null,
 ) {
 	val progress: Float
 		get() = if (requestedTiles == 0) 0f else

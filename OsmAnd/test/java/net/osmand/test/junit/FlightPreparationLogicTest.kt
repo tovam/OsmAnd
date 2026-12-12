@@ -19,7 +19,7 @@ class FlightPreparationLogicTest {
             )
         val quote =
             FlightOfflineQuote(
-                emptyList(),
+                listOf(FlightOfflineRequest(TerrainTileId(8, 128, 128), false, 0)),
                 listOf(0.0 to 0.0, 1.0 to 1.0),
                 plan.preparation!!.bands,
             )
@@ -27,13 +27,23 @@ class FlightPreparationLogicTest {
             FlightUiState(
                 plan = plan,
                 offlineQuote = quote,
+                offlineCoverage = FlightOfflineCoverage(1, 0, inspected = 1, terrainStored = 1),
                 offlinePreloadStatus =
                     FlightTerrainStatus(
                         phase = FlightTerrainPhase.READY,
+                        requestedTiles = 1,
+                        availableTiles = 1,
                         offlineFilesVerified = true,
+                        verifiedManifestId = quote.manifestId,
                     ),
             )
         assertTrue(FlightReadiness.evaluate(state, true, 1024L * 1024 * 1024, 2000).ready)
+        for (stale in listOf(
+            state.copy(offlineCoverage = null),
+            state.copy(offlineCoverageRefreshing = true),
+            state.copy(offlineCoverage = FlightOfflineCoverage(1, 0, inspected = 1, terrainStored = 0)),
+            state.copy(plan = plan.copy(stops = listOf(FlightStop("A", 0.0, 0.0), FlightStop("C", 2.0, 2.0)))),
+        )) assertFalse(FlightReadiness.evaluate(stale, true, 1024L * 1024 * 1024, 2000).ready)
         assertFalse(FlightReadiness.evaluate(state, true, 1024L * 1024 * 1024, 2000).scheduled)
         assertFalse(
             FlightReadiness.evaluate(

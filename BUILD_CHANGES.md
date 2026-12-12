@@ -1,3 +1,3 @@
-- Join two local recordings at a stopover, and list flights by departure date in DD/MM/YYYY format.
-- Follow the aircraft at altitude, stabilize the red line beneath it, and turn on daylight in Window and Mixed views.
-- Close an unchanged flight replay without saving the journal again.
+- Give flight maps, replay controls, photos and the camera more usable space in portrait and landscape.
+- Protect recordings and cloud copies, improve multi-leg timing and speed up long tracks and offline downloads.
+- Keep smart search results tied to the current query, improve model downloads and avoid repeated update checks.

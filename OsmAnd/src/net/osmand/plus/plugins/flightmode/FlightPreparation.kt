@@ -48,6 +48,16 @@ data class FlightPreparation(
             flights.zipWithNext().all { (a, b) -> b.departureMillis >= a.arrivalMillis }
     }
 
+    /** A connection can span several days. Only the last scheduled arrival ends the window. */
+    fun hasRemainingFlight(nowMillis: Long): Boolean =
+        validSchedule() && (additionalFlights.lastOrNull()?.arrivalMillis ?: arrivalMillis) > nowMillis
+
+    internal fun restoredAlarmTime(nowMillis: Long): Long? {
+        if (!hasRemainingFlight(nowMillis)) return null
+        val at = startMillis.coerceAtLeast(nowMillis + 60_000L)
+        return at.takeIf { hasRemainingFlight(it) }
+    }
+
     fun toJson() =
         JSONObject().apply {
             put("departure", departureMillis)

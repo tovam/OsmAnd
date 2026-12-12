@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -71,9 +72,10 @@ internal fun FlightMixedScreen(
             )
     }
     DisposableEffect(pointing) { onDispose { pointing.resetFrame() } }
-    Column(Modifier.fillMaxSize()) {
+    // The native map renderer sits behind the Compose host.
+    FlightCockpitPanes(panelBackground = Color.Transparent, scene = {
         Box(
-            Modifier.weight(1f).fillMaxWidth().onSizeChanged {
+            Modifier.fillMaxSize().onSizeChanged {
                 sceneAspectRatio = it.width.toFloat() / it.height.coerceAtLeast(1)
             }
         ) {
@@ -85,10 +87,10 @@ internal fun FlightMixedScreen(
                 scene = state.terrainScene,
                 terrainStatus = state.terrainStatus,
                 rendererRecovery = state.terrainRendererRecovery,
-                terrainRenderStats = state.terrainRenderStats,
                 altitudeOverrideMeters = state.windowAltitudeOverrideMeters,
                 shadingEnabled = state.plan.shadowsEnabled,
                 daylightOverride = daylightOverride,
+                onDaylightOverride = onDaylightOverride,
                 shadowIntensity = state.plan.shadowIntensity,
                 satelliteOpacity = state.satelliteOpacity,
                 satelliteQuality = state.plan.satelliteQuality,
@@ -102,11 +104,7 @@ internal fun FlightMixedScreen(
                 onTransformPhoto = { _, _, _ -> },
                 onTransformLinkedView = { _, _, _, _ -> },
                 onInitializePhotoViewport = { _, _ -> },
-                onSetPhotoOpacity = {},
-                onSetGestureTarget = {},
-                onResetPhotoTransform = {},
                 onRotatePhoto = { _, _ -> },
-                onClearPhoto = {},
                 onSetShadowsEnabled = {},
                 onRetryTerrain = onRetry,
                 onRendererError = onRendererError,
@@ -128,12 +126,12 @@ internal fun FlightMixedScreen(
                         }
                     else null,
             )
-            FlightPointingButton(
-                pointingEnabled,
-                { pointingEnabled = it },
-                Modifier.align(Alignment.TopEnd).padding(6.dp),
-            )
-            FlightDaylightButton(daylightOverride, onDaylightOverride, Modifier.align(Alignment.TopStart).padding(6.dp))
+            Row(Modifier.fillMaxWidth().padding(6.dp)) {
+                Box(Modifier.weight(1f)) {
+                    FlightDaylightButton(daylightOverride, onDaylightOverride, Modifier)
+                }
+                FlightPointingButton(pointingEnabled, { pointingEnabled = it })
+            }
             if (pointingEnabled)
                 FlightPointingStatus(
                     selection,
@@ -145,7 +143,8 @@ internal fun FlightMixedScreen(
                     },
                 )
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+    }) {
+        Box(Modifier.fillMaxSize()) {
             if (state.mixedTerrainMap)
                 FlightReliefMapPanel(
                     state = state,

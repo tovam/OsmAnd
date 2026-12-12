@@ -72,11 +72,16 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
     private val hypothesisLines = mutableListOf<VectorLine>()
 	private var hypothesisPlan: FlightPlan? = null
 	private var hypothesisSample: FlightSample? = null
+	private var hypothesisCompletedFlights = 0
 	private var hypothesisDirty = true
 
-	fun updateHypothesis(plan: FlightPlan?, sample: FlightSample?) {
-		if(hypothesisPlan==plan && hypothesisSample==sample) return
-		hypothesisPlan=plan;hypothesisSample=sample;hypothesisDirty=true
+	fun updateHypothesis(plan: FlightPlan?, sample: FlightSample?, completedFlights: Int) {
+		if (hypothesisPlan == plan && hypothesisSample == sample && hypothesisCompletedFlights == completedFlights) return
+		hypothesisPlan = plan
+		hypothesisSample = sample
+		hypothesisCompletedFlights = completedFlights
+		hypothesisDirty = true
+		view?.refreshMap()
 	}
 
     private fun rebuildHypothesis() {
@@ -87,8 +92,7 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
             hypothesisLines.forEach { it.setIsHidden(true) }
             return
         }
-        val route = FlightLiveTimeline.build(plan, null, sample).samples
-        val dashes = flightRouteDashes(route)
+        val dashes = FlightLiveTimeline.mapDashes(plan, sample, hypothesisCompletedFlights)
         val collection = hypothesisCollection ?: VectorLinesCollection(true).also { hypothesisCollection = it }
         val lineScale = GeometryWayDrawer.getVectorLineScale(application)
         dashes.forEachIndexed { index, dash ->
@@ -184,7 +188,6 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 	override fun initLayer(view: OsmandMapTileView) {
 		super.initLayer(view)
 		setPointsOrder(REPLAY_POINTS_Z_ORDER)
-		requestAircraftModel()
 	}
 
 	private fun requestAircraftModel() {
@@ -193,7 +196,7 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		if (!FlightAircraftModelProvider.ensureInstalled(application)) return
 
 		val loadedImmediately = application.model3dHelper.getModel(FlightAircraftModelProvider.MODEL_KEY) { model ->
-			if (model != null && aircraftModel !== model) {
+			if (model != null && aircraftModel !== model && view?.isLayerExists(this) == true) {
 				aircraftModel = model
 				clearAircraftMarkerCollection()
 				view?.refreshMap()
@@ -218,6 +221,8 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 			drawCanvasFallback(canvas, tileBox, current)
 			return
 		}
+		// Model3dHelper rejects requests made while the GL renderer is still initializing.
+		if (current.sample != null && !aircraftModelRequested) requestAircraftModel()
 		if (mapRendererChanged) {
 			hypothesisDirty=true
 			clearNativeCollections()
@@ -305,7 +310,7 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		val y = tileBox.getPixYFromLatLon(sample.latitude, sample.longitude)
 		val direction = sample.bearingDegrees ?: estimateBearing(trip, sample) ?: 0f
 		canvas.save()
-		canvas.rotate(direction - tileBox.rotate, x, y)
+		canvas.rotate(direction + tileBox.rotate, x, y)
 		canvas.drawBitmap(bitmap, null, RectF(x - size / 2f, y - size / 2f, x + size / 2f, y + size / 2f), fallbackAircraftPaint)
 		canvas.restore()
 	}
@@ -823,7 +828,9 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 
 	override fun onDraw(canvas: Canvas, tileBox: RotatedTileBox, settings: DrawSettings) = Unit
 
-	override fun drawInScreenPixels(): Boolean = false
+	// The fallback uses RotatedTileBox screen coordinates, like FlightViewConeLayer.
+	// Asking the host to rotate the Canvas too would rotate the entire track twice.
+	override fun drawInScreenPixels(): Boolean = true
 
 	companion object {
 		private const val MAXIMUM_NATIVE_POINTS = 1_200

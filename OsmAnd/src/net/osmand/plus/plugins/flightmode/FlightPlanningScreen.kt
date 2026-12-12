@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -27,6 +28,7 @@ import kotlin.math.*
 import kotlinx.coroutines.*
 import net.osmand.plus.R
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FlightPlanningScreen(
     state: FlightUiState,
@@ -144,18 +146,18 @@ internal fun FlightPlanningScreen(
             }
             onUpdate(state.plan.copy(preparation = prep.copy(bands = bands)))
         }
-    Column(Modifier.fillMaxSize().background(Color(0xFF0A0F13))) {
-        Row(Modifier.fillMaxWidth()) {
+    val header: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Text(
+                state.journeyName.ifBlank { stringResource(R.string.flight_plan_title) },
+                color = Color.White,
+                fontSize = 14.sp,
+                maxLines = 2,
+            )
+            FlightDateCaption(state)
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             PlanAction(stringResource(R.string.flight_workspace_future), onJournals)
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                Text(
-                    state.journeyName.ifBlank { stringResource(R.string.flight_plan_title) },
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    maxLines = 2,
-                )
-                FlightDateCaption(state)
-            }
             PlanAction(stringResource(R.string.flight_readiness_title), { readiness = true })
             PlanAction(stringResource(R.string.flight_detail_title), onDetails)
         }
@@ -164,7 +166,7 @@ internal fun FlightPlanningScreen(
             enabled = !state.activeRecording.running && !state.loadingTrip && !state.savingJourney,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
         ) { Text(stringResource(R.string.flight_start_gps_now)) }
-        Row(Modifier.fillMaxWidth()) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             PlanAction(
                 stringResource(R.string.flight_plan_save),
                 { onSave(false) },
@@ -178,29 +180,21 @@ internal fun FlightPlanningScreen(
                 onSimulate,
                 enabled = canSimulate && !state.simulationLoading,
             )
-            Text(
-                stringResource(
-                    when {
-                        state.savingPreparation || state.savingJourney ->
-                            R.string.flight_plan_saving
-                        state.journeySaveError != null -> R.string.flight_plan_save_failed_short
-                        state.journeyDirty || state.journeyId == null ->
-                            R.string.flight_plan_unsaved
-                        else -> R.string.flight_plan_saved_short
-                    }
-                ),
-                color =
-                    if (
-                        state.journeySaveError != null ||
-                            state.journeyDirty ||
-                            state.journeyId == null
-                    )
-                        Color(0xFFFFBD39)
-                    else Color(0xFF2CDBBE),
-                fontSize = 11.sp,
-                modifier = Modifier.weight(1f).padding(4.dp),
-            )
         }
+        val unsaved = state.journeyDirty || state.journeyId == null
+        Text(
+            stringResource(
+                when {
+                    state.savingPreparation || state.savingJourney -> R.string.flight_plan_saving
+                    state.journeySaveError != null -> R.string.flight_plan_save_failed_short
+                    unsaved -> R.string.flight_plan_unsaved
+                    else -> R.string.flight_plan_saved_short
+                }
+            ),
+            color = if (state.journeySaveError != null || unsaved) Color(0xFFFFBD39) else Color(0xFF2CDBBE),
+            fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
         state.simulationError?.let { Text(it, color = Color(0xFFFFBD39), fontSize = 11.sp) }
         state.journeySaveError?.let { errorText ->
             TextButton(onClick = { showSaveError = !showSaveError }) {
@@ -273,7 +267,11 @@ internal fun FlightPlanningScreen(
             }
             HorizontalDivider(color = Color(0xFF293740))
         }
+    }
+    Column(Modifier.fillMaxSize().background(Color(0xFF0A0F13))) {
+        // A keyboard, save error or expanded offline estimate must not squeeze the form to zero.
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            item { header() }
             if (section == 0)
                 item {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -324,6 +322,15 @@ internal fun FlightPlanningScreen(
                                         },
                                     )
                             }
+                            if (state.citySearchStopIndex == i) {
+                                if (state.citySearchLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                state.citySuggestions.forEach { city ->
+                                    PlanAction(city.name, {
+                                        onSelectCity(i, city)
+                                        onDismissCity(i)
+                                    })
+                                }
+                            }
                             if (i in 1 until state.plan.stops.lastIndex) {
                                 PlanAction(
                                     stringResource(
@@ -350,20 +357,6 @@ internal fun FlightPlanningScreen(
                                                     }
                                             )
                                         )
-                                    },
-                                )
-                            }
-                        }
-                        if (state.citySearchStopIndex != null) {
-                            val stopIndex = state.citySearchStopIndex
-                            if (state.citySearchLoading)
-                                LinearProgressIndicator(Modifier.fillMaxWidth())
-                            state.citySuggestions.forEach { city ->
-                                PlanAction(
-                                    city.name,
-                                    {
-                                        onSelectCity(stopIndex, city)
-                                        onDismissCity(stopIndex)
                                     },
                                 )
                             }
@@ -823,7 +816,7 @@ internal fun FlightPlanningScreen(
                     }
                 }
         }
-        bottomNavigation()
+        if (WindowInsets.ime.getBottom(LocalDensity.current) == 0) bottomNavigation()
     }
     if (mapEditor)
         Dialog(
@@ -1002,6 +995,7 @@ private fun PlanNumber(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlightDateField(
     label: String,
@@ -1020,7 +1014,7 @@ private fun FlightDateField(
         }
     val date = FlightPreparation.dateText(millis, offset)
     Text(label, color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-    Row {
+    FlowRow(Modifier.fillMaxWidth()) {
         PlanAction(
             date.takeIf { it.isNotBlank() }?.substringBefore(' ')
                 ?: stringResource(R.string.flight_plan_pick_date),
@@ -1088,7 +1082,7 @@ private fun FlightDateField(
                 }
             },
             singleLine = true,
-            modifier = Modifier.weight(1f).padding(2.dp),
+            modifier = Modifier.padding(2.dp),
             textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
             isError = FlightPreparation.parseOffset(zone) == null,
         )

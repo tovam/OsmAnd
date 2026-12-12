@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,7 +62,7 @@ internal fun FlightWorkspaceHome(
                 (!favoritesOnly || favorites.favorites.contains(it)) &&
                 !it.isActiveRecording(state.activeRecording, cloud?.bindings.orEmpty())
         }
-    Column(Modifier.fillMaxSize().background(Color(0xFF0A0F13))) {
+    val libraryHeader: @Composable () -> Unit = {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -184,27 +186,24 @@ internal fun FlightWorkspaceHome(
         FlightLibraryServerNotice()
         if (state.savedJourneysLoading || state.loadingTrip || !favorites.ready)
             LinearProgressIndicator(Modifier.fillMaxWidth())
-        LazyColumn(Modifier.weight(1f)) {
-            if (
-                rows.isEmpty() && !state.savedJourneysLoading && (!favoritesOnly || favorites.ready)
-            )
-                item {
-                    Text(
-                        stringResource(
-                            if (favoritesOnly) R.string.flight_favorites_empty
-                            else R.string.flight_library_empty
-                        ),
-                        color = Color.LightGray,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            items(rows, key = { it.key }) { row ->
-                FlightCloudListRow(row, state, onOpen, onCloud, onDetails)
-            }
-        }
         (state.tripLoadError ?: state.journeySaveError ?: state.journeyMessage)?.let {
             Text(it, color = Color(0xFFFFCC66), fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize().background(Color(0xFF0A0F13))) {
+        item { libraryHeader() }
+        if (rows.isEmpty() && !state.savedJourneysLoading && (!favoritesOnly || favorites.ready)) {
+            item {
+                Text(
+                    stringResource(if (favoritesOnly) R.string.flight_favorites_empty else R.string.flight_library_empty),
+                    color = Color.LightGray,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+        items(rows, key = { it.key }) { row ->
+            FlightCloudListRow(row, state, onOpen, onCloud, onDetails)
         }
     }
     if (create) {
@@ -212,7 +211,7 @@ internal fun FlightWorkspaceHome(
             onDismissRequest = { create = false },
             title = { Text(stringResource(R.string.flight_create_tracking)) },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(stringResource(R.string.flight_create_tracking_hint))
                     if (state.activeRecording.running) {
                         Text(stringResource(R.string.flight_detail_other_recording))
@@ -261,7 +260,7 @@ private fun FlightConnectionDialog(
             else -> R.string.flight_merge_title
         })) },
         text = {
-            if (selecting == 0) Column {
+            if (selecting == 0) Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(stringResource(R.string.flight_merge_hint))
                 TextButton(onClick = { selecting = 1 }) {
                     Text(stringResource(R.string.flight_merge_first) + (first?.let { " · ${it.name}" } ?: ""))

@@ -83,13 +83,24 @@ internal class FlightCloudController(
 
     private suspend fun connectLoaded(config: FlightCloudConnection) {
         client = FlightCloudClient(config)
-        bindings = io { settings.bindings(config.scope) }
         serverVerified = false
-        remote = io { client!!.list() }
+        bindings = io { settings.bindings(config.scope) }
+        val listing = io { client!!.list() }
         serverSupportsAppend = client!!.protocolVersion >= 2
-        serverVerified = true
-        lastRefreshMillis = android.os.SystemClock.elapsedRealtime()
-        io { runCatching { settings.cacheList(config.scope, remote) } }
+        rememberListing(config, listing)
+    }
+
+    private suspend fun rememberListing(
+        config: FlightCloudConnection,
+        listing: List<FlightCloudEntry>,
+        fullRefresh: Boolean = true,
+    ) {
+        remote = listing
+        if (fullRefresh) {
+            serverVerified = true
+            lastRefreshMillis = android.os.SystemClock.elapsedRealtime()
+        }
+        io { runCatching { settings.cacheList(config.scope, listing) } }
     }
 
     fun connect(url: String, token: String, done: () -> Unit) =
@@ -108,13 +119,16 @@ internal class FlightCloudController(
             val candidate = FlightCloudClient(config)
             client = candidate
             val listing = io { candidate.list() }
-            serverSupportsAppend = candidate.protocolVersion >= 2
-            io { settings.save(config) }
-            connection = config
-            remote = listing
-            bindings = io { settings.bindings(config.scope) }
-            serverVerified = true
-            io { runCatching { settings.cacheList(config.scope, remote) } }
+            val accountBindings = io { settings.bindings(config.scope) }
+            withContext(NonCancellable) {
+                io { settings.save(config) }
+                connection = config
+                upload = null
+                bindings = accountBindings
+                serverSupportsAppend = candidate.protocolVersion >= 2
+                rememberListing(config, listing)
+            }
+            currentCoroutineContext().ensureActive()
             done()
         }
 
@@ -124,7 +138,8 @@ internal class FlightCloudController(
     }
 
     fun refreshIfStale() {
-        if (android.os.SystemClock.elapsedRealtime() - lastRefreshMillis > 30_000L) refresh()
+        if (connection != null && (!serverVerified ||
+            android.os.SystemClock.elapsedRealtime() - lastRefreshMillis > 30_000L)) refresh()
     }
 
     fun disconnect() =
@@ -133,6 +148,7 @@ internal class FlightCloudController(
             connection = null
             client = null
             lease = null
+            upload = null
             remote = emptyList()
             bindings = emptyList()
             serverVerified = false
@@ -150,7 +166,8 @@ internal class FlightCloudController(
     }
 
     fun dismissUpload() {
-        if (!busy) upload = null
+        if (busy && operation in setOf(R.string.flight_cloud_preparing, R.string.flight_cloud_unlocking)) cancel()
+        upload = null
     }
 
     fun prepareUpload(id: String) =
@@ -159,7 +176,7 @@ internal class FlightCloudController(
             val existing = remote.firstOrNull { it.id == (binding?.remoteId ?: id) }
             if (!serverVerified) throw FlightCloudFailure("refresh_required")
             if (!serverSupportsAppend) throw FlightCloudFailure("server_update_required")
-            if (existing != null && binding?.revision != existing.revision)
+            if (binding?.revision != existing?.revision)
                 throw FlightCloudFailure("revision_conflict")
             val journey = io { store.load(id) }
             val sizes = io {
@@ -177,6 +194,11 @@ internal class FlightCloudController(
         task(R.string.flight_cloud_packing) {
             val config = requireNotNull(connection)
             val selected = requireNotNull(upload)
+            if (!serverVerified) throw FlightCloudFailure("refresh_required")
+            if (!serverSupportsAppend) throw FlightCloudFailure("server_update_required")
+            val remoteId = selected.binding?.remoteId ?: selected.journey.id
+            if (remote.firstOrNull { it.id == remoteId }?.revision != selected.binding?.revision)
+                throw FlightCloudFailure("revision_conflict")
             val permission =
                 lease?.takeIf { it.expiresElapsed > android.os.SystemClock.elapsedRealtime() }
                     ?: throw FlightCloudFailure("edit_session_expired")
@@ -193,12 +215,17 @@ internal class FlightCloudController(
                 client = FlightCloudClient(config)
                 val result = io {
                     client!!.upload(
-                        selected.binding?.remoteId ?: selected.journey.id,
+                        remoteId,
                         file,
                         selected.binding?.revision,
                         permission,
                         ::publishProgress,
                     )
+                }
+                if (result.id != remoteId || result.samples != current.trip.recording().samples.size ||
+                    !result.photoIds.containsAll(photoIds) ||
+                    !result.photoIds.containsAll(selected.remote?.photoIds.orEmpty())) {
+                    throw FlightCloudFailure("invalid_archive")
                 }
                 val binding =
                     FlightCloudBinding(
@@ -208,14 +235,25 @@ internal class FlightCloudController(
                         current.updatedAtMillis,
                         photoIds.containsAll(current.photos.map { it.id }),
                     )
-                io { settings.bind(config.scope, binding) }
-                bindings = io { settings.bindings(config.scope) }
-                remote =
-                    (remote.filterNot { it.id == result.id } + result).sortedByDescending {
-                        it.updatedAt
-                    }
-                upload = null
-                message = context.getString(R.string.flight_cloud_sent)
+                // Once acknowledged, cancellation must not strand the old base revision on disk.
+                withContext(NonCancellable) {
+                    io { settings.bind(config.scope, binding) }
+                    bindings = io { settings.bindings(config.scope) }
+                    val listing = (remote.filterNot { it.id == result.id } + result)
+                        .sortedByDescending { it.updatedAt }
+                    rememberListing(config, listing, fullRefresh = false)
+                    upload = null
+                    message = context.getString(R.string.flight_cloud_sent)
+                }
+            } catch (e: Exception) {
+                // The server might have committed even if the response was lost. Return to the
+                // list so that Refresh and Download copy are reachable before the next attempt.
+                if (operation == R.string.flight_cloud_sending &&
+                    (e as? FlightCloudFailure)?.code !in setOf("edit_session_expired", "archive_too_large")) {
+                    serverVerified = false
+                    upload = null
+                }
+                throw e
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) { file.delete() }
             }
@@ -230,18 +268,20 @@ internal class FlightCloudController(
                 io { client!!.download(entry, file, ::publishProgress) }
                 operation = R.string.flight_cloud_importing
                 progress = null
-                val imported = io { store.importCloudArchive(file) }
-                io {
-                    settings.bind(
-                        config.scope,
-                        FlightCloudBinding(
-                            imported.id,
-                            entry.id,
-                            entry.revision,
-                            imported.updatedAtMillis,
-                            true,
-                        ),
-                    )
+                val imported = io {
+                    val copy = try {
+                        store.importCloudArchive(file)
+                    } catch (_: java.util.zip.ZipException) {
+                        throw FlightCloudFailure("invalid_archive")
+                    } catch (_: IllegalArgumentException) {
+                        throw FlightCloudFailure("invalid_archive")
+                    } catch (_: org.json.JSONException) {
+                        throw FlightCloudFailure("invalid_archive")
+                    }
+                    settings.bind(config.scope, FlightCloudBinding(
+                        copy.id, entry.id, entry.revision, copy.updatedAtMillis, true,
+                    ))
+                    copy
                 }
                 bindings = io { settings.bindings(config.scope) }
                 local = io { store.list() }
@@ -269,13 +309,24 @@ internal class FlightCloudController(
             try {
                 // Verify the downloadable bytes, not only the server listing, before local removal.
                 io { client!!.download(entry, file, ::publishProgress) }
+                progress = null
+                io {
+                    try {
+                        store.verifyCloudBackup(file, store.load(id))
+                    } catch (e: InterruptedException) {
+                        throw e
+                    } catch (_: Exception) {
+                        throw FlightCloudFailure("removal_unverified")
+                    }
+                }
                 currentCoroutineContext().ensureActive()
                 // Once removal starts, reconcile the open editor even if the user cancels the task.
                 withContext(NonCancellable) {
                     io { store.removeVerifiedCloudCopy(id, binding.localUpdatedAt, entry.photoIds) }
-                    remote = listing
                     local = local.filterNot { it.id == id }
                     removed(id)
+                    serverSupportsAppend = client!!.protocolVersion >= 2
+                    rememberListing(config, listing)
                     message = context.getString(R.string.flight_sync_removed)
                 }
             } finally {
@@ -321,6 +372,10 @@ internal class FlightCloudController(
                 } catch (e: Exception) {
                     messageIsError = true
                     if ((e as? FlightCloudFailure)?.code == "edit_session_expired") lease = null
+                    if ((e as? FlightCloudFailure)?.code == "revision_conflict") {
+                        serverVerified = false
+                        upload = null
+                    }
                     val text =
                         when ((e as? FlightCloudFailure)?.code ?: e.message) {
                             "invalid_connection" -> R.string.flight_cloud_bad_connection

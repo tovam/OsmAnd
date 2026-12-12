@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -70,7 +69,7 @@ internal fun FlightRecordingPolicyControls(
         remember(safe.routeDeviationAcceleration) {
             mutableStateOf(policyNumber(safe.routeDeviationAcceleration))
         }
-    var adaptiveDetails by remember(safe.mode) { mutableStateOf(true) }
+    var adaptiveDetails by remember(safe.mode) { mutableStateOf(false) }
 
     val currentSpeed = live?.latest?.speedMetersPerSecond
     val effectiveText =
@@ -271,12 +270,12 @@ internal fun FlightRecordingPolicyControls(
             }
         }
 
-        Text(effectiveText, color = PolicyBlue, fontSize = 10.sp)
+        Text(effectiveText, color = PolicyBlue, fontSize = 13.sp)
         Text(
             stringResource(R.string.flight_recording_policy_gps_note),
             color = PolicyMuted,
-            fontSize = 9.sp,
-            lineHeight = 11.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
         )
     }
 }
@@ -294,12 +293,12 @@ private fun PolicyModeButton(
     ) {
         Box(
             Modifier.fillMaxWidth()
-                .height(30.dp)
+                .heightIn(min = 40.dp)
                 .border(1.dp, if (selected) PolicyOrange else PolicyLine, RoundedCornerShape(2.dp))
                 .background(if (selected) PolicyOrange.copy(alpha = 0.16f) else Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
-            Text(text, color = if (selected) PolicyOrange else PolicyText, fontSize = 11.sp)
+            Text(text, color = if (selected) PolicyOrange else PolicyText, fontSize = 13.sp, modifier = Modifier.padding(4.dp))
         }
     }
 }
@@ -318,15 +317,15 @@ private fun PolicyNumberField(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 5.dp)) {
-            Text(label, color = PolicyText, fontSize = 11.sp, lineHeight = 13.sp)
-            Text(hint, color = PolicyMuted, fontSize = 8.sp, lineHeight = 10.sp)
+            Text(label, color = PolicyText, fontSize = 13.sp, lineHeight = 17.sp)
+            Text(hint, color = PolicyMuted, fontSize = 12.sp, lineHeight = 16.sp)
         }
         BasicTextField(
             value = value,
             onValueChange = { onValueChange(normalizePolicyInput(it)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            textStyle = androidx.compose.ui.text.TextStyle(color = PolicyText, fontSize = 11.sp),
+            textStyle = androidx.compose.ui.text.TextStyle(color = PolicyText, fontSize = 14.sp),
             modifier =
                 Modifier.width(96.dp)
                     .heightIn(min = 48.dp)
@@ -335,7 +334,7 @@ private fun PolicyNumberField(
             decorationBox = { inner ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { inner() }
-                    Text(unit, color = PolicyMuted, fontSize = 9.sp)
+                    Text(unit, color = PolicyMuted, fontSize = 12.sp)
                 }
             },
         )

@@ -45,8 +45,7 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 		val x: Int,
 		val y: Int,
 		val file: File,
-		val fallbackFile: File? = null,
-		val detailLayer: Int
+		val fallbackFile: File? = null
 	)
 
 	private var worker = Executors.newSingleThreadExecutor()
@@ -123,6 +122,11 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 	private val scalePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
 	private var trip: FlightTrip? = null
+	private var overviewTrack: List<FlightSample> = emptyList()
+	private var detailRequest: List<TerrainTileId> = emptyList()
+	private var lastOverviewCenter: Pair<Double, Double>? = null
+	private var lastOverviewSide = Double.NaN
+	private var lastOverviewZoom: Int? = null
 	private var sample: FlightSample? = null
 	private var viewAzimuthDegrees = 0f
 	private var viewConeDegrees = FlightWindowPlacement.DEFAULT_VERTICAL_FIELD_OF_VIEW_DEGREES
@@ -200,6 +204,7 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 		baseZoom: Int?,
 		cacheKey: String
 	) {
+		if (this.trip?.samples !== trip?.samples) overviewTrack = flightOverviewTrack(trip?.samples.orEmpty())
 		this.trip = trip
 		this.sample = sample
 		this.viewAzimuthDegrees = viewAzimuthDegrees
@@ -221,8 +226,18 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 
 	private fun updateCoarseBackground() {
 		val current = sample ?: return
-		val needed = flightOverviewTiles(current.latitude, current.longitude,
-			(baseSideMeters() / overviewZoom).coerceIn(MINIMUM_VISIBLE_SIDE_METERS, MAXIMUM_VISIBLE_SIDE_METERS))
+		val side = (baseSideMeters() / overviewZoom).coerceIn(MINIMUM_VISIBLE_SIDE_METERS, MAXIMUM_VISIBLE_SIDE_METERS)
+		if (lastOverviewCenter?.first == current.latitude && lastOverviewCenter?.second == current.longitude &&
+			lastOverviewSide == side && lastOverviewZoom == baseZoom && coarseRequest != null) return
+		lastOverviewCenter = current.latitude to current.longitude
+		lastOverviewSide = side
+		lastOverviewZoom = baseZoom
+		val needed = flightOverviewTiles(current.latitude, current.longitude, side)
+		val detail = flightOverviewTiles(current.latitude, current.longitude, side, (baseZoom ?: 12).coerceIn(4, 20))
+		if (detailRequest != detail) {
+			detailRequest = detail
+			reloadTiles()
+		}
 		coarseTiles = needed
 		if (!workVisible || detached || needed == coarseRequest) return
 		coarseRequest = needed
@@ -264,42 +279,25 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 		val lifecycleGeneration = workGeneration
 		val generation = scanGeneration
 		val requestedQuality = quality
-		val requestedBaseZoom = baseZoom
+		val requestedTiles = detailRequest
 		scanner.execute {
-			val standard = scan(
-				File(context.applicationContext.filesDir, FlightSatelliteSource.CACHE_DIRECTORY),
-				detailLayer = 0
-			)
-			val detailQualities = FlightSatelliteQuality.values().filter { candidate ->
-				candidate != FlightSatelliteQuality.STANDARD && candidate.ordinal <= requestedQuality.ordinal
+			val roots = FlightSatelliteQuality.entries.take(requestedQuality.ordinal + 1).asReversed().map {
+				File(context.applicationContext.filesDir, FlightSatelliteSource.renderDirectory(it))
 			}
-			val detailed = detailQualities.flatMapIndexed { index, detailQuality ->
-				scan(
-					File(context.applicationContext.filesDir, FlightSatelliteSource.renderDirectory(detailQuality)),
-					detailLayer = index + 1
-				)
+			val scanned = requestedTiles.mapNotNull { id ->
+				if (Thread.currentThread().isInterrupted) return@execute
+				val path = "${id.zoom}/${id.x}/${id.y}.jpg"
+				val found = roots.asSequence().map { File(it, path) }.filter { it.isFile && it.length() > 0L }.take(2).toList()
+				found.firstOrNull()?.let { CachedTile(id.zoom, id.x, id.y, it, found.getOrNull(1)) }
 			}
-			val selectedZoom = requestedBaseZoom ?: (standard + detailed).groupingBy { it.zoom }.eachCount()
-				.maxWithOrNull(compareBy<Map.Entry<Int, Int>> { it.value }.thenBy { it.key })?.key
-			val scanned = (standard + detailed).filter { it.zoom == selectedZoom }
-				.groupBy { TerrainTileId(it.zoom, it.x, it.y) }
-				.map { (id, candidates) ->
-					val orderedCandidates = candidates.sortedByDescending { it.detailLayer }
-					val primary = orderedCandidates.first()
-					CachedTile(
-						zoom = id.zoom,
-						x = id.x,
-						y = id.y,
-						file = primary.file,
-						fallbackFile = orderedCandidates.getOrNull(1)?.file,
-						detailLayer = primary.detailLayer
-					)
-				}.sortedWith(compareBy({ it.y }, { it.x }))
 			post {
 				if (lifecycleGeneration != workGeneration || !workVisible) return@post
 				scanRunning = false
 				if (detached) return@post
-				if (scanned.isNotEmpty()) tiles = scanned
+				if (requestedQuality == quality) {
+					tiles = scanned
+					failed.clear()
+				}
 				invalidate()
 				if (generation != scanGeneration && !refreshQueued) {
 					refreshQueued = true
@@ -309,34 +307,12 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 		}
 	}
 
-	private fun scan(root: File, detailLayer: Int): List<CachedTile> {
-		if (Thread.currentThread().isInterrupted) return emptyList()
-		val groups = root.listFiles().orEmpty().filter(File::isDirectory).mapNotNull { zoomDirectory ->
-			if (Thread.currentThread().isInterrupted) return emptyList()
-			val zoom = zoomDirectory.name.toIntOrNull() ?: return@mapNotNull null
-			zoom to zoomDirectory.listFiles().orEmpty().filter(File::isDirectory).flatMap { xDirectory ->
-				if (Thread.currentThread().isInterrupted) return emptyList()
-				val x = xDirectory.name.toIntOrNull() ?: return@flatMap emptyList()
-				xDirectory.listFiles().orEmpty().mapNotNull { file ->
-					val y = file.nameWithoutExtension.toIntOrNull()
-					if (y != null && file.isFile && file.length() > 0L) {
-						CachedTile(zoom = zoom, x = x, y = y, file = file, detailLayer = detailLayer)
-					} else null
-				}
-			}
-		}.filter { it.second.isNotEmpty() }
-		// Callers choose one scene zoom. Within that zoom, the highest durable detail layer wins and
-		// Standard remains its fallback until decoding finishes, which prevents texture oscillation.
-		return groups.flatMap { it.second }
-	}
-
 	override fun onDraw(canvas: Canvas) {
 		super.onDraw(canvas)
 		val saved = canvas.save()
 		canvas.clipRect(0, 0, width, height)
 		canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), backgroundPaint)
 		val current = sample
-		val currentTrip = trip
 		if (current == null || width <= 0 || height <= 0) {
 			canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), borderPaint)
 			canvas.restoreToCount(saved)
@@ -366,9 +342,10 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 			}
 		}
 
+		val viewport = RectF(0f, 0f, width.toFloat(), height.toFloat())
 		tiles.forEach { tile ->
 			val destination = destination(tile.zoom, tile.x, tile.y)
-			if (!RectF.intersects(destination, RectF(0f, 0f, width.toFloat(), height.toFloat()))) return@forEach
+			if (!RectF.intersects(destination, viewport)) return@forEach
 			val bitmap = bitmaps.get(tile.file.absolutePath)
 				?: tile.fallbackFile?.let { bitmaps.get(it.absolutePath) }
 			if (bitmap != null) canvas.drawBitmap(bitmap, null, destination, satellitePaint)
@@ -376,14 +353,11 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 			queueBitmap(tile.file)
 		}
 
-		currentTrip?.samples?.takeIf { it.size > 1 }?.let { samples ->
+		overviewTrack.takeIf { it.size > 1 }?.let { samples ->
 			val path = Path()
 			var pathStarted = false
-			val step = (samples.size / MAXIMUM_TRACK_POINTS).coerceAtLeast(1)
-			samples.forEachIndexed { index, point ->
+			samples.forEach { point ->
 				if (point.excludedBefore) pathStarted = false
-				if (index % step != 0 && index != samples.lastIndex && !point.excludedBefore &&
-					samples.getOrNull(index + 1)?.excludedBefore != true) return@forEachIndexed
 				val x = centerX + (eastMeters(current.longitude, point.longitude, current.latitude) * pixelsPerMeter).toFloat()
 				val y = centerY - (northMeters(current.latitude, point.latitude) * pixelsPerMeter).toFloat()
 				if (!pathStarted) {
@@ -527,7 +501,6 @@ class FlightWindowOverviewView @JvmOverloads constructor(
 		private const val DEFAULT_SIDE_METERS = 1_000_000.0
 		private const val MINIMUM_VISIBLE_SIDE_METERS = 500.0
 		private const val MAXIMUM_VISIBLE_SIDE_METERS = 20_000_000.0
-		private const val MAXIMUM_TRACK_POINTS = 1_200
 		private const val MAXIMUM_TILE_DECODE_PIXELS = 64
 		private const val BITMAP_CACHE_KIB = 32 * 1_024
 		private const val MAXIMUM_QUEUED_BITMAPS = 24

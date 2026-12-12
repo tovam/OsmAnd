@@ -46,12 +46,25 @@ internal object FlightPhotoDehaze {
                     )
                 }
             }
-        val pixels = IntArray(source.width * source.height)
-        source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
-        val result =
-            PhotoDehaze.render(pixels, source.width, source.height, analysis, depth, recipe.amount)
-        if (Thread.currentThread().isInterrupted) throw CancellationException()
-        return Bitmap.createBitmap(result, source.width, source.height, Bitmap.Config.ARGB_8888)
+        val renderer = PhotoDehaze.Renderer(analysis, depth, recipe.amount)
+        val width = source.width
+        val height = source.height
+        val stripHeight = min(32, height)
+        val pixels = IntArray(width * stripHeight)
+        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            for (top in 0 until height step stripHeight) {
+                val rows = min(stripHeight, height - top)
+                source.getPixels(pixels, 0, width, 0, top, width, rows)
+                renderer.renderRows(pixels, width, height, top, rows)
+                result.setPixels(pixels, 0, width, 0, top, width, rows)
+            }
+            if (Thread.currentThread().isInterrupted) throw CancellationException()
+            return result
+        } catch (failure: Throwable) {
+            result.recycle() // Not yet published to Compose or GL.
+            throw failure
+        }
     }
 }
 

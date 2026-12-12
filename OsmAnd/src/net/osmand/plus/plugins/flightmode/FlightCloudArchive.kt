@@ -1,5 +1,6 @@
 package net.osmand.plus.plugins.flightmode
 
+import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -19,7 +20,7 @@ internal fun FlightJourneyStore.writeCloudArchive(
 ) {
     require(photoIds.all { id -> journey.photos.any { it.id == id } })
     val selected = journey.photos.filter { it.id in photoIds }
-    require(selected.size <= 1000)
+    if (selected.size > 1000) throw IOException("archive_too_large")
     val portable =
         journey.copy(
             name = FlightJourneyNaming.updated(journey.name, journey.plan, journey.plan),
@@ -35,7 +36,7 @@ internal fun FlightJourneyStore.writeCloudArchive(
             .mapIndexed { index, p -> p.id to "image-$index.${cloudImageExtension(p.fileName)}" }
             .toMap()
     val json = journeyToJson(portable, names).toString().toByteArray(Charsets.UTF_8)
-    require(json.size <= CLOUD_JSON_MAX_BYTES)
+    if (json.size > CLOUD_JSON_MAX_BYTES) throw IOException("archive_too_large")
     var uncompressed = json.size.toLong()
     ZipOutputStream(target.outputStream().buffered()).use { zip ->
         fun write(name: String, bytes: ByteArray) {
@@ -49,12 +50,14 @@ internal fun FlightJourneyStore.writeCloudArchive(
             else buildGpx(portable).toByteArray(Charsets.UTF_8)
         if (gpx != null) {
             uncompressed += gpx.size
-            require(uncompressed <= FLIGHT_CLOUD_MAX_BYTES)
+            if (uncompressed > FLIGHT_CLOUD_MAX_BYTES) throw IOException("archive_too_large")
             write("track.gpx", gpx)
         }
         selected.forEach { photo ->
             val file = File(photo.localPath)
-            if (!file.isFile) throw IOException("cloud_photo_missing")
+            val length = file.length()
+            if (!file.isFile || length == 0L) throw IOException("cloud_photo_missing")
+            val before = uncompressed
             zip.putNextEntry(ZipEntry("photos/${names.getValue(photo.id)}").apply { time = 0L })
             file.inputStream().buffered().use { input ->
                 val buffer = ByteArray(65536)
@@ -68,10 +71,41 @@ internal fun FlightJourneyStore.writeCloudArchive(
                     zip.write(buffer, 0, count)
                 }
             }
+            if (uncompressed - before != length) throw IOException("cloud_photo_missing")
             zip.closeEntry()
         }
     }
     if (target.length() > FLIGHT_CLOUD_MAX_BYTES) throw IOException("archive_too_large")
+}
+
+/** Use the same validation for opening a download and proving it is a recoverable backup. */
+private fun ZipFile.cloudManifest(): JSONObject {
+    require(size() in 1..1002)
+    val inventory = FlightArchiveInventory()
+    var total = 0L
+    entries().asSequence().forEach { entry ->
+        require(!entry.isDirectory && entry.size in 0..FLIGHT_CLOUD_MAX_BYTES - total)
+        total += entry.size
+        require(entry.name.length < 240)
+        inventory.accept(entry.name, directory = false, knownTile = false)
+    }
+    val manifest = requireNotNull(getEntry("journey.json"))
+    require(manifest.size in 1..CLOUD_JSON_MAX_BYTES)
+    val bytes = getInputStream(manifest).use { it.readBytesBounded(manifest.size) }
+    require(bytes.size.toLong() == manifest.size)
+    val root = JSONObject(bytes.toString(Charsets.UTF_8))
+    require(root.getJSONObject("trip").getJSONArray("samples").length() == 0 ||
+        (getEntry("track.gpx")?.size ?: 0L) > 0L)
+    val photos = root.optJSONArray("photos") ?: org.json.JSONArray()
+    require(photos.length() <= 1000)
+    val ids = mutableSetOf<String>()
+    inventory.requirePhotoManifest(List(photos.length()) { index ->
+        val photo = photos.getJSONObject(index)
+        val id = photo.getString("id")
+        require(id.isNotBlank() && ids.add(id))
+        photo.getString("storageName")
+    })
+    return root
 }
 
 /** Always import a new local journal. Existing edits and recordings are never overwritten. */
@@ -80,40 +114,10 @@ internal fun FlightJourneyStore.importCloudArchive(archive: File): FlightJourney
     var saved = false
     try {
         ZipFile(archive).use { zip ->
-            val entries = zip.entries().asSequence().toList()
-            require(
-                entries.size in 1..1002 && entries.map { it.name }.distinct().size == entries.size
-            )
-            require(entries.sumOf { it.size.coerceAtLeast(0) } <= FLIGHT_CLOUD_MAX_BYTES)
-            require(
-                entries.all { e ->
-                    !e.isDirectory &&
-                        e.size in 0..FLIGHT_CLOUD_MAX_BYTES &&
-                        !e.name.contains('\\') &&
-                        (e.name in listOf("journey.json", "track.gpx") ||
-                            (e.name.startsWith("photos/") &&
-                                e.name.count { it == '/' } == 1 &&
-                                e.name.length < 240 &&
-                                !e.name.substringAfter('/').startsWith('.')))
-                }
-            )
-            val manifest = requireNotNull(zip.getEntry("journey.json"))
-            require(manifest.size in 1..CLOUD_JSON_MAX_BYTES)
-            val bytes =
-                zip.getInputStream(manifest).use { it.readBytesBounded(CLOUD_JSON_MAX_BYTES) }
-            val root = JSONObject(bytes.toString(Charsets.UTF_8))
-            require(
-                root.getJSONObject("trip").getJSONArray("samples").length() == 0 ||
-                    zip.getEntry("track.gpx") != null
-            )
+            val root = zip.cloudManifest()
             val photos = root.optJSONArray("photos") ?: org.json.JSONArray()
             val names =
                 (0 until photos.length()).map { photos.getJSONObject(it).getString("storageName") }
-            require(names.distinct().size == names.size)
-            require(
-                names.map { "photos/$it" }.toSet() ==
-                    entries.filter { it.name.startsWith("photos/") }.map { it.name }.toSet()
-            )
             val paths =
                 names.associateWith { name ->
                     // Never construct a destination path from an archive name.
@@ -133,6 +137,7 @@ internal fun FlightJourneyStore.importCloudArchive(archive: File): FlightJourney
                                 require(total <= entry.size)
                                 output.write(buffer, 0, n)
                             }
+                            require(total == entry.size)
                         }
                     }
                     destination.absolutePath
@@ -156,6 +161,51 @@ internal fun FlightJourneyStore.importCloudArchive(archive: File): FlightJourney
         }
     } finally {
         if (!saved) created.forEach { it.delete() }
+    }
+}
+
+/**
+ * A matching revision proves which ZIP arrived, not that it still contains this phone's work.
+ * In particular, the recorder's append-only log can advance without a journal timestamp change.
+ * Parse without importing and compare originals in bounded chunks, outside the journal lock.
+ */
+internal fun FlightJourneyStore.verifyCloudBackup(archive: File, local: FlightJourney) {
+    ZipFile(archive).use { zip ->
+        val root = zip.cloudManifest()
+        val backup = journeyFromJson(root) { it }
+        val byId = backup.photos.associateBy { it.id }
+        val photos = local.photos.map { photo ->
+            val stored = requireNotNull(byId[photo.id])
+            stored.copy(localPath = photo.localPath)
+        }
+        // Imports have a new local ID. Server merges retain extra photos and rename ZIP entries.
+        val restored = backup.copy(id = local.id, photos = photos)
+        val expected = local.copy(
+            name = FlightJourneyNaming.updated(local.name, local.plan, local.plan),
+            trip = local.trip.copy(samples = FlightTrackMath.fillMissingBearings(local.trip.samples)),
+        )
+        require(expected.hasSameCloudContentAs(restored))
+        val originalBytes = ByteArray(65536)
+        val storedBytes = ByteArray(originalBytes.size)
+        for (photo in local.photos) {
+            val original = File(photo.localPath)
+            val entry = requireNotNull(zip.getEntry("photos/${byId.getValue(photo.id).localPath}"))
+            require(original.isFile && original.length() == entry.size && entry.size > 0)
+            DataInputStream(original.inputStream()).use { input ->
+                DataInputStream(zip.getInputStream(entry)).use { saved ->
+                    var remaining = entry.size
+                    while (remaining > 0) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                        val count = minOf(remaining, originalBytes.size.toLong()).toInt()
+                        input.readFully(originalBytes, 0, count)
+                        saved.readFully(storedBytes, 0, count)
+                        require(originalBytes.contentEquals(storedBytes))
+                        remaining -= count
+                    }
+                    require(input.read() == -1 && saved.read() == -1)
+                }
+            }
+        }
     }
 }
 

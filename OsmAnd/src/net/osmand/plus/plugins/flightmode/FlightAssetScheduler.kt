@@ -14,18 +14,23 @@ internal class FlightAssetScheduler : AutoCloseable {
     data class Work(val key: Key, val reservedBytes: Long, val load: () -> Any)
 
     private val revision = MutableStateFlow(0L)
-    private val queue =
+    // Download-only and calibration repositories never need the four scene workers.
+    private val workerQueue = lazy {
         PreparedResourceQueue<Key, Result<Any>>(
             4,
             160L * 1024 * 1024,
             {},
             { revision.update { it + 1 } },
         )
+    }
+    private val queue by workerQueue
+    private var closed = false
     private val wanted = linkedMapOf<Key, Work>()
     private val completed = hashMapOf<Key, Result<Any>>()
 
     @Synchronized
     fun reconcile(work: List<Work>) {
+        if (closed) return
         wanted.clear()
         work.forEach { wanted[it.key] = it }
         completed.keys.retainAll(wanted.keys)
@@ -36,6 +41,7 @@ internal class FlightAssetScheduler : AutoCloseable {
 
     @Synchronized
     private fun refresh() {
+        if (wanted.isEmpty() && !workerQueue.isInitialized()) return
         queue.reconcile(
             wanted.values
                 .filter { it.key !in completed }
@@ -72,7 +78,8 @@ internal class FlightAssetScheduler : AutoCloseable {
 
     @Synchronized
     override fun close() {
-        queue.close()
+        closed = true
+        if (workerQueue.isInitialized()) queue.close()
         wanted.clear()
         completed.clear()
         revision.update { it + 1 }

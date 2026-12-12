@@ -35,7 +35,6 @@ import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.locks.ReentrantLock
 
 class FlightTerrainRepository(private val app: OsmandApplication) {
 	private val preparationCancellation = ThreadLocal<FlightDownloadCancellation>()
@@ -79,7 +78,6 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 		loadStandardSatelliteTexture(tile, true).file.absolutePath
 	}
 
-	private val assetLocks = ConcurrentHashMap<String, ReentrantLock>()
 	private val decodedTerrainCache = object : LinkedHashMap<TerrainTileId, TerrariumTile>(
 		MAXIMUM_DECODED_TERRAIN_TILES + 1,
 		0.75f,
@@ -959,7 +957,12 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 	}
 
 	/** Verify each expected source independently, including cached files, before declaring readiness. */
-	data class PreparedResult(val status: FlightTerrainStatus, val assets: FlightOfflineAssets)
+	data class PreparedResult(
+		val status: FlightTerrainStatus,
+		val assets: FlightOfflineAssets,
+		val inspected: FlightOfflineAssets = assets,
+		val retryable: Boolean = false
+	)
 
 	suspend fun preloadPrepared(quote: FlightOfflineQuote, onStatus: suspend (FlightTerrainStatus) -> Unit): PreparedResult = coroutineScope {
 		val cancellation = FlightDownloadCancellation()
@@ -974,15 +977,15 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 		onStatus: suspend (FlightTerrainStatus) -> Unit): PreparedResult {
 		val verifiedTerrain=mutableListOf<TerrainTileId>()
 		val verifiedSatellite=mutableListOf<TerrainTileId>()
-		fun result(status: FlightTerrainStatus)=PreparedResult(status,FlightOfflineAssets(verifiedTerrain.toList(),verifiedSatellite.toList()))
 		var terrain=0; var satellite=0; var failedTerrain=0; var failedSatellite=0; var downloaded=0
 		var bytes=0L
 		val rate = DownloadRateTracker()
 		var lastPublished = 0L
 		var lastFailure: String? = null
-		val terrainCount=quote.requests.count { !it.satellite }
+		val terrainCount = quote.terrainCount
 		fun status(phase:FlightTerrainPhase)=FlightTerrainStatus(phase=phase,requestedTiles=terrainCount,requestedSatelliteTiles=quote.satelliteCount,
 			offlineFilesVerified=terrain+satellite==quote.requests.size,
+			verifiedManifestId=quote.manifestId.takeIf { phase == FlightTerrainPhase.READY },
 			availableTiles=terrain,failedTiles=failedTerrain,satelliteTiles=satellite,satelliteFailedTiles=failedSatellite,
 			downloadedTiles=downloaded,bytesDownloaded=bytes,
 			bytesPerSecond=rate.bytesPerSecond(),
@@ -998,32 +1001,20 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 			if (catalog.summary().complete) flightMissingTilesFirst(quote.requests) { catalog.get(it) != null }
 			else quote.requests
 		}
-        val failurePolicy = FlightTransferFailurePolicy()
+		val failurePolicy = FlightTransferFailurePolicy()
+		val retry = FlightDownloadRetry()
+		fun result(status: FlightTerrainStatus) = PreparedResult(
+			status,
+			FlightOfflineAssets(verifiedTerrain, verifiedSatellite),
+			// Workers claim consecutive indices and drain every in-flight result before returning.
+			if (completedCount == ordered.size) quote.assets else flightInspectedAssets(ordered, completedCount),
+			retry.shouldRetry(failurePolicy.blocked)
+		)
         flightConcurrentTransfers(ordered, 3, transfer = { request ->
             runInterruptible(Dispatchers.IO) {
                 preparationCancellation.set(cancellation)
                 try {
-                    if (app.filesDir.usableSpace < 256L * 1024 * 1024 &&
-                        !(if (request.satellite) satelliteFile(request.tile) else tileFile(request.tile)).isFile)
-                        throw FlightLowStorageFailure(app.getString(net.osmand.plus.R.string.flight_plan_low_space))
-					var cached=if(request.satellite) ensureSatelliteSourceFile(request.tile,true)
-						else ensureTerrainFile(request.tile)
-					if (!fullyDecodedTile(cached.file)) {
-						withAssetLock(cached.file) {
-							if (!fullyDecodedTile(cached.file)) {
-								FlightOfflineTileChanges.publish(request.tile, request.satellite, 0)
-								if (cached.file.exists() && !cached.file.delete())
-									throw IOException("Cannot replace corrupt tile ${request.tile}")
-							}
-						}
-						cached=if(request.satellite) ensureSatelliteSourceFile(request.tile,true) else ensureTerrainFile(request.tile)
-						if(!fullyDecodedTile(cached.file)) {
-							FlightOfflineTileChanges.publish(request.tile, request.satellite, 0)
-							throw IOException("Unreadable downloaded tile ${request.tile}")
-						}
-					}
-					FlightOfflineTileChanges.publish(request.tile, request.satellite, cached.file.length())
-					Result.success(cached)
+					Result.success(verifySource(request))
 				} catch(e:CancellationException) { throw e } catch(e:Exception) { Result.failure<CachedAsset>(e) }
 				finally { preparationCancellation.remove() }
 			}
@@ -1037,10 +1028,12 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 					bytes+=it.downloadedBytes
                     rate.record(it.downloadedBytes)
 				}.onFailure { error ->
+					retry.failed(error)
 					if(request.satellite) failedSatellite++ else failedTerrain++
 					val tile=request.tile
 					lastFailure=app.getString(net.osmand.plus.R.string.flight_plan_tile_failure,
-						if(request.satellite) "Satellite" else "Relief", "${tile.zoom}/${tile.x}/${tile.y}",
+						app.getString(if (request.satellite) net.osmand.plus.R.string.flight_offline_size_satellite
+							else net.osmand.plus.R.string.flight_offline_size_terrain), "${tile.zoom}/${tile.x}/${tile.y}",
 						error.message ?: error.javaClass.simpleName)
 				}
 			val now = android.os.SystemClock.elapsedRealtime()
@@ -1061,7 +1054,26 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
         return result(status(if(terrain+satellite==quote.requests.size) FlightTerrainPhase.READY else FlightTerrainPhase.ERROR))
 	}
 
-	private fun loadTerrainTile(tileId: TerrainTileId): LoadedTerrainTile = FlightTileStorageGate.read { loadTerrainTileLocked(tileId) }
+	private fun verifySource(request: FlightOfflineRequest): CachedAsset {
+		val tile = request.tile
+		val file = if (request.satellite) satelliteFile(tile) else tileFile(tile)
+		return withAssetLock(file) {
+			if (file.isFile && fullyDecodedTile(file)) {
+				FlightOfflineTileChanges.publish(tile, request.satellite, file.length())
+				return@withAssetLock CachedAsset(file, downloaded = false, downloadedBytes = 0L, diskCacheHits = 1, networkRequests = 0)
+			}
+			val corrupt = file.exists()
+			if (corrupt) FlightOfflineTileChanges.publish(tile, request.satellite, 0)
+			if (app.filesDir.usableSpace < 256L * 1024 * 1024)
+				throw FlightLowStorageFailure(app.getString(net.osmand.plus.R.string.flight_plan_low_space))
+			if (corrupt && !file.delete()) throw IOException("Cannot replace corrupt tile $tile")
+			// Preparation validates pixels on the partial file before making it visible.
+			if (request.satellite) downloadSatelliteTile(tile, file) else downloadTerrainTile(tile, file)
+		}
+	}
+
+	private fun loadTerrainTile(tileId: TerrainTileId): LoadedTerrainTile =
+		withAssetLock(tileFile(tileId)) { loadTerrainTileLocked(tileId) }
 
     private fun loadTerrainTileLocked(tileId: TerrainTileId): LoadedTerrainTile {
 		ensureWorkActive()
@@ -1168,7 +1180,7 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 		val destination = satelliteRenderFile(tileId, quality)
 		return withAssetLock(destination) {
 			ensureWorkActive()
-			if (destination.isFile && destination.length() > 0L && isDecodableImage(destination)) {
+			if (destination.isFile && destination.length() > 0L && hasReadableTileHeader(destination, quality.zoomDelta)) {
 				return@withAssetLock CachedAsset(
 					destination,
 					downloaded = false,
@@ -1205,7 +1217,7 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 			BitmapFactory.decodeFile(cachedChildren.first().file.absolutePath, firstBounds)
 			val tileWidth = firstBounds.outWidth
 			val tileHeight = firstBounds.outHeight
-			if (tileWidth <= 0 || tileHeight <= 0) throw IOException("Texture satellite source illisible")
+			if (!flightTileHeaderMatches(tileWidth, tileHeight)) throw IOException("Texture satellite source illisible")
 			val composed = Bitmap.createBitmap(tileWidth * factor, tileHeight * factor, Bitmap.Config.RGB_565)
 			try {
 				val canvas = Canvas(composed)
@@ -1238,7 +1250,7 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 					}
 				}
 				val parent = destination.parentFile ?: throw IOException("Dossier satellite invalide")
-				if (!parent.exists() && !parent.mkdirs()) throw IOException("Impossible de créer le cache satellite")
+				if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) throw IOException("Impossible de créer le cache satellite")
 				val partial = File(parent, destination.name + PARTIAL_SUFFIX)
 				if (partial.exists() && !partial.delete()) throw IOException("Texture satellite temporaire verrouillée")
 				try {
@@ -1271,7 +1283,7 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 		val file = satelliteFile(tileId)
 		return withAssetLock(file) {
 			ensureWorkActive()
-			if (file.isFile && file.length() > 0L && isDecodableImage(file)) {
+			if (file.isFile && file.length() > 0L && hasReadableTileHeader(file)) {
 				return@withAssetLock CachedAsset(
 					file,
 					downloaded = false,
@@ -1283,39 +1295,26 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 			if (!allowDownload) throw IOException("Téléchargement satellite temporairement désactivé")
 			FlightOfflineTileChanges.publish(tileId, true, 0)
 			if (file.exists() && !file.delete()) throw IOException("Texture satellite en cache verrouillée")
-			val downloaded = downloadAsset(
-				url = FlightSatelliteSource.tileUrl(tileId),
-				destination = file,
-				accept = "image/jpeg",
-				sourceName = "EOX Sentinel-2",
-				connectTimeoutMillis = SATELLITE_CONNECT_TIMEOUT_MILLIS,
-				readTimeoutMillis = SATELLITE_READ_TIMEOUT_MILLIS,
-				offlineKey = FlightOfflineTileKey(tileId, true)
-			)
-			if (!isDecodableImage(file)) {
-				file.delete()
-				throw IOException("Texture satellite illisible: ${tileId.zoom}/${tileId.x}/${tileId.y}")
-			}
-			downloaded
+			downloadSatelliteTile(tileId, file)
 		}
 	}
 
-	private fun assetLock(file: File): ReentrantLock {
-		val key = file.absolutePath
-		val candidate = ReentrantLock()
-		return assetLocks.putIfAbsent(key, candidate) ?: candidate
-	}
+	private fun downloadSatelliteTile(tileId: TerrainTileId, file: File): CachedAsset =
+		downloadAsset(
+			url = FlightSatelliteSource.tileUrl(tileId),
+			destination = file,
+			accept = "image/jpeg",
+			sourceName = "EOX Sentinel-2",
+			connectTimeoutMillis = SATELLITE_CONNECT_TIMEOUT_MILLIS,
+			readTimeoutMillis = SATELLITE_READ_TIMEOUT_MILLIS,
+			offlineKey = FlightOfflineTileKey(tileId, true)
+		)
 
-	private fun <T> withAssetLock(file: File, block: () -> T): T = FlightTileStorageGate.read {
-		val lock = assetLock(file)
-		lock.lockInterruptibly()
-        try {
-            ensureWorkActive()
-            block()
-        } finally {
-            lock.unlock()
-        }
-    }
+	private fun <T> withAssetLock(file: File, block: () -> T): T =
+		FlightTileStorageGate.asset(file.absolutePath) {
+			ensureWorkActive()
+			block()
+		}
 
 	private fun downloadTerrainTile(tileId: TerrainTileId, destination: File): CachedAsset =
 		downloadAsset(
@@ -1338,7 +1337,7 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 		ensureWorkActive()
 		FlightNetworkAccess.requireOnline()
 		val parent = destination.parentFile ?: throw IOException("Dossier de cache invalide")
-		if (!parent.exists() && !parent.mkdirs()) throw IOException("Impossible de créer le cache du relief")
+		if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) throw IOException("Impossible de créer le cache du relief")
 		val partial = File(parent, destination.name + PARTIAL_SUFFIX)
 		if (partial.exists() && !partial.delete()) throw IOException("Téléchargement temporaire verrouillé")
 		val connection = NetworkUtils.getHttpURLConnection(url)
@@ -1374,11 +1373,14 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 			}
 			ensureWorkActive()
 			if (total == 0L) throw IOException("Réponse $sourceName vide")
+			val readable = if (cancellation != null) fullyDecodedTile(partial) else hasReadableTileHeader(partial)
+			if (!readable) throw IOException(app.getString(net.osmand.plus.R.string.flight_tiles_image_error))
+			ensureWorkActive()
 			if (!partial.renameTo(destination)) {
 				throw IOException("Impossible de finaliser la tuile $sourceName")
 			}
 			offlineKey?.let {
-				FlightOfflineTileChanges.publish(it.tile, it.satellite, if (isDecodableImage(destination)) total else 0)
+				FlightOfflineTileChanges.publish(it.tile, it.satellite, total)
 			}
 			return CachedAsset(
 				file = destination,
@@ -1396,23 +1398,17 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 		}
 	}
 
-	private fun isDecodableImage(file: File): Boolean {
-		ensureWorkActive()
-		return hasReadableTileHeader(file)
-	}
-
-	// Inventory is lifecycle-owned but is not a 3D scene job. Preparation deliberately
-	// suspends scene work; applying that guard here aborts the inventory on its first file.
-	private fun hasReadableTileHeader(file: File): Boolean {
+	// Bound decoded memory before allocating pixels, including for previously imported files.
+	private fun hasReadableTileHeader(file: File, zoomDelta: Int = 0): Boolean {
 		val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 		BitmapFactory.decodeFile(file.absolutePath, options)
-		return options.outWidth > 0 && options.outHeight > 0
+		return flightTileHeaderMatches(options.outWidth, options.outHeight, zoomDelta)
 	}
 
 	/** Completion verifies pixels, not only a readable PNG/JPEG header. */
 	private fun fullyDecodedTile(file: File): Boolean {
 		ensureWorkActive()
-		if (!isDecodableImage(file)) return false
+		if (!hasReadableTileHeader(file)) return false
 		val bitmap=BitmapFactory.decodeFile(file.absolutePath) ?: return false
 		return try { bitmap.width==256 && bitmap.height==256 } finally { bitmap.recycle() }
 	}
@@ -1461,6 +1457,7 @@ class FlightTerrainRepository(private val app: OsmandApplication) {
 	private fun decodeTile(tileId: TerrainTileId, file: File): TerrariumTile? {
 		ensureWorkActive()
 		synchronized(decodedTerrainCache) { decodedTerrainCache[tileId] }?.let { return it }
+		if (!hasReadableTileHeader(file)) return null
 		val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
 		val bitmap = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
 		try {

@@ -7,6 +7,9 @@ import java.io.File
 import java.io.Reader
 import org.json.JSONObject
 
+internal fun validJournalTile(tile: TerrainTileId): Boolean =
+    tile.zoom in 0..22 && tile.x in 0 until (1 shl tile.zoom) && tile.y in 0 until (1 shl tile.zoom)
+
 /** Small, disposable sidecars. Listing never materializes a journal's measurements or media. */
 internal object FlightJournalSummaries {
     private val indexLock = Any()
@@ -97,6 +100,70 @@ internal object FlightJournalSummaries {
         }
 
     fun sidecar(file: File) = File(file.path + ".summary")
+
+    /** A UI save needs only the two manifests maintained by the download worker. Skip the old
+     * samples, depth arrays and photos rather than holding two complete journals in memory. */
+    internal fun readManifests(input: Reader): Pair<FlightOfflineAssets, FlightOfflineAssets> {
+        var assets = FlightOfflineAssets()
+        var request = FlightOfflineAssets()
+        JsonReader(input).use { reader ->
+            reader.beginObject()
+            while (reader.hasNext()) when (reader.nextName()) {
+                "offlineAssets" -> assets = readManifest(reader)
+                "offlineRequest" -> request = readManifest(reader)
+                else -> reader.skipValue()
+            }
+            reader.endObject()
+        }
+        return assets to request
+    }
+
+    private fun readManifest(reader: JsonReader): FlightOfflineAssets {
+        if (reader.peek() == JsonToken.NULL) {
+            reader.nextNull()
+            return FlightOfflineAssets()
+        }
+        var terrain = emptyList<TerrainTileId>()
+        var satellite = emptyList<TerrainTileId>()
+        reader.beginObject()
+        while (reader.hasNext()) when (reader.nextName()) {
+            "terrainTiles" -> terrain = readTiles(reader)
+            "standardSatelliteTiles" -> satellite = readTiles(reader)
+            else -> reader.skipValue()
+        }
+        reader.endObject()
+        return FlightOfflineAssets(terrain, satellite)
+    }
+
+    private fun readTiles(reader: JsonReader): List<TerrainTileId> {
+        if (reader.peek() == JsonToken.NULL) {
+            reader.nextNull()
+            return emptyList()
+        }
+        val tiles = mutableListOf<TerrainTileId>()
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            var z = -1
+            var x = -1
+            var y = -1
+            reader.beginObject()
+            while (reader.hasNext()) when (reader.nextName()) {
+                "z" -> z = reader.nextInt()
+                "x" -> x = reader.nextInt()
+                "y" -> y = reader.nextInt()
+                else -> reader.skipValue()
+            }
+            reader.endObject()
+            val tile = TerrainTileId(z, x, y)
+            if (validJournalTile(tile)) tiles += tile
+        }
+        reader.endArray()
+        return tiles
+    }
 
     internal fun scan(input: Reader, modified: Long): FlightJourneySummary {
         var id = ""

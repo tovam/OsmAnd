@@ -6,6 +6,17 @@ import kotlinx.coroutines.ensureActive
 
 data class FlightOfflineRequest(val tile: TerrainTileId, val satellite: Boolean, val band: Int)
 
+/** A stopped pass must not remove previous verification for files it never reached. */
+internal fun flightInspectedAssets(requests: List<FlightOfflineRequest>, count: Int): FlightOfflineAssets {
+    val terrain = arrayListOf<TerrainTileId>()
+    val satellite = arrayListOf<TerrainTileId>()
+    for (i in 0 until count) {
+        val request = requests[i]
+        (if (request.satellite) satellite else terrain).add(request.tile)
+    }
+    return FlightOfflineAssets(terrain, satellite)
+}
+
 // Identity equality is deliberate: Compose must not hash a 250,000-entry manifest every frame.
 class FlightOfflineQuote(
     val requests: List<FlightOfflineRequest>,
@@ -38,11 +49,29 @@ class FlightOfflineQuote(
                 FlightOfflineSizeEstimate.bytes(satellite, items.size - satellite)
             }
 
-    val assets =
-        FlightOfflineAssets(
-            requests.filter { !it.satellite }.map { it.tile },
-            requests.filter { it.satellite }.map { it.tile },
-        )
+    val assets = flightInspectedAssets(requests, requests.size)
+
+    // The service reads the manifest back in a different order. Compare actual file identities,
+    // not counts or route labels, without retaining a second set of up to 250,000 keys.
+    val manifestId: String = run {
+        val keys = LongArray(requests.size) { index ->
+            val r = requests[index]
+            (if (r.satellite) 1L shl 50 else 0L) or (r.tile.zoom.toLong() shl 44) or
+                (r.tile.x.toLong() shl 22) or r.tile.y.toLong()
+        }
+        keys.sort()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val buffer = java.nio.ByteBuffer.allocate(8192)
+        for (key in keys) {
+            buffer.putLong(key)
+            if (!buffer.hasRemaining()) {
+                digest.update(buffer.array())
+                buffer.clear()
+            }
+        }
+        digest.update(buffer.array(), 0, buffer.position())
+        digest.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    }
 
     /** Bounded overview, constructed once off the UI thread, not once per progress notification. */
     fun preview(satellite: Boolean, colors: List<Int>): List<Pair<TerrainTileId, Int>> {

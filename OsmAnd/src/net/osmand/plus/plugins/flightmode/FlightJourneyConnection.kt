@@ -43,10 +43,13 @@ internal fun connectFlightJourneys(
     val points = ArrayList<FlightSample>(a.samples.size + b.samples.size)
     val legs = mutableListOf<FlightLeg>()
     fun addLegs(trip: FlightTrip) {
+        val legNames = trip.legs.associate { it.index to it.name }
+        val offset = points.size
         var start = points.size
         var distance = 0.0
         fun finish() {
-            legs += FlightLeg(legs.size, "", start, points.lastIndex, distance,
+            val name = legNames[trip.samples[start - offset].legIndex].orEmpty()
+            legs += FlightLeg(legs.size, name, start, points.lastIndex, distance,
                 points[start].timestampMillis, points.last().timestampMillis)
             start = points.size
             distance = 0.0
@@ -81,9 +84,17 @@ internal fun connectFlightJourneys(
     fun assets(left: FlightOfflineAssets, right: FlightOfflineAssets) = FlightOfflineAssets(
         (left.terrainTiles + right.terrainTiles).distinct(), (left.standardSatelliteTiles + right.standardSatelliteTiles).distinct(),
     )
-    fun exclusions(journey: FlightJourney, source: FlightTrip): List<FlightTimeRange> =
-        replayFlightTrip(source, journey.ignoredTimeRanges, journey.automaticFlightTimes, journey.restoredTimeRanges,
-            journey.plan.preparation ?: FlightPreparation()).ignoredTimeRanges
+    fun exclusions(journey: FlightJourney, source: FlightTrip): List<FlightTimeRange> {
+        // An imported exclusion can extend beyond its recording. It must not hide another leg.
+        val automatic = if (journey.automaticFlightTimes)
+            FlightAutomaticTimes.excluded(source, journey.plan.preparation ?: FlightPreparation()) else emptyList()
+        return (journey.ignoredTimeRanges + subtractFlightTimeRanges(automatic, journey.restoredTimeRanges))
+            .mapNotNull { range ->
+                val start = maxOf(range.startMillis, source.samples.first().timestampMillis)
+                val end = minOf(range.endMillis, source.samples.last().timestampMillis)
+                if (start <= end) FlightTimeRange(start, end) else null
+            }
+    }
     val between = if (takeoff.timestampMillis - landing.timestampMillis > 1L)
         listOf(FlightTimeRange(landing.timestampMillis + 1, takeoff.timestampMillis - 1)) else emptyList()
     val preparation = (first.plan.preparation ?: FlightPreparation()).copy(
