@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="flight_window_daylight_override">Plein jour</string>
+    <string name="flight_merge_title">Fusionner deux vols avec une escale</string>
+    <string name="flight_merge_first">Premier enregistrement</string>
+    <string name="flight_merge_second">Enregistrement suivant</string>
+    <string name="flight_merge_city">Ville de l’escale (facultatif)</string>
+    <string name="flight_merge_hint">L’arrivée du premier vol et le départ du suivant deviennent une seule escale. Le vol fusionné est créé sur ce téléphone et les deux originaux sont conservés.</string>
+    <string name="flight_merge_confirm">Fusionner les vols</string>
+    <string name="flight_merge_invalid">Choisis deux enregistrements terminés avec des points GPS horodatés, dans l’ordre et sans chevauchement.</string>
     <string name="flight_create_tracking">Créer un suivi</string>
     <string name="flight_create_tracking_hint">Tu peux démarrer le GPS tout de suite et ajouter les villes et les escales plus tard, même après l’enregistrement.</string>
     <string name="flight_start_gps_now">Démarrer l’enregistrement GPS</string>

@@ -82,7 +82,9 @@ internal fun FlightReliefMapPanel(
                 )
             } ?: 0f
         }
-    val camera = remember(displayedPose, aspect, ground) { displayedPose.camera(aspect, ground) }
+    val targetAltitude = sample?.altitudeMeters?.takeIf { it.isFinite() && state.mapFollowing }
+        ?.toFloat() ?: ground
+    val camera = remember(displayedPose, aspect, targetAltitude) { displayedPose.camera(aspect, targetAltitude) }
     val picker = rememberTerrainPicker(frame?.scene.takeIf { scene != null })
     val gesturePose = remember { arrayOf(displayedPose) }
     SideEffect { gesturePose[0] = displayedPose }
@@ -390,14 +392,14 @@ private fun FlightReliefMapOverlays(
                 view.scene.coordinateOriginLatitude,
                 view.scene.coordinateOriginLongitude,
             )
-        fun project(latitude: Double, longitude: Double): Offset? =
+        fun project(latitude: Double, longitude: Double, altitude: Double? = null): Offset? =
             view
                 .project(
                     coordinates
                         .toLocal(
                             latitude,
                             longitude,
-                            (ground.elevation(latitude, longitude) ?: 0f).toDouble(),
+                            altitude?.takeIf(Double::isFinite) ?: (ground.elevation(latitude, longitude) ?: 0f).toDouble(),
                         )
                         .map { it.toDouble() }
                         .toDoubleArray(),
@@ -427,13 +429,14 @@ private fun FlightReliefMapOverlays(
             }
         }
         val sample = state.snapshot?.sample ?: return@Canvas
-        val at = project(sample.latitude, sample.longitude) ?: return@Canvas
+        val at = project(sample.latitude, sample.longitude, sample.altitudeMeters) ?: return@Canvas
         cone?.let {
+            val groundAnchor = project(sample.latitude, sample.longitude) ?: return@let
             val geo = FlightTerrainCoordinates(it.latitude, it.longitude)
             val radius = pose.widthMeters * 0.4
             val path =
                 Path().apply {
-                    moveTo(at.x, at.y)
+                    moveTo(groundAnchor.x, groundAnchor.y)
                     it.boundaryBearings().forEach { bearing ->
                         val angle = Math.toRadians(bearing)
                         val target =

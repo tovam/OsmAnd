@@ -13,6 +13,14 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 
+internal fun OsmandMapTileView.centerFlightAircraft(sample: FlightSample, visualHeight: Float?) {
+	val renderer = mapRenderer
+	val (latitude, longitude) = if (renderer != null && visualHeight != null) {
+		flightAircraftMapTarget(sample.latitude, sample.longitude, visualHeight, elevationAngle, renderer.azimuth)
+	} else sample.latitude to sample.longitude
+	setTarget31(MapUtils.get31TileNumberX(longitude), MapUtils.get31TileNumberY(latitude))
+}
+
 /**
  * The flight HUD lives in a full-screen ComposeView above OsmAnd's map. This view
  * forwards only the uncovered map surface gestures to the real map view; Compose
@@ -25,6 +33,7 @@ class FlightMapGestureProxyView(
 ) : View(context) {
 	/** Lock only translation; native pinch, bearing and tilt are still forwarded. */
 	var lockedCenter: FlightSample? = null
+	var onCenterAircraft: ((FlightSample) -> Unit)? = null
 	/** Zoom and tilt remain available, but an active heading lock rejects manual rotation. */
 	var lockedBearingDegrees: Float? = null
 	var onMapPoint: ((Double, Double) -> Unit)? = null
@@ -155,7 +164,7 @@ class FlightMapGestureProxyView(
 		}
 		// setLatLon stops the map animation thread, including the pinch's zoom settling.
 		// Re-anchor only the geographic target; leave all other camera degrees of freedom intact.
-		lockedCenter?.let { target.setTarget31(MapUtils.get31TileNumberX(it.longitude), MapUtils.get31TileNumberY(it.latitude)) }
+		lockedCenter?.let { onCenterAircraft?.invoke(it) ?: target.centerFlightAircraft(it, it.altitudeMeters?.toFloat()) }
 	}
 
 	private fun handleTiltOverride(event: MotionEvent, targetView: View): Boolean {

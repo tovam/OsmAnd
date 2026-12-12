@@ -34,6 +34,7 @@ java -Djava.io.tmpdir="$test_output" -cp "$test_libs/ktfmt.jar" org.jetbrains.ko
   "$sources/FlightDownloadCancellation.kt" \
   "$sources/FlightArchiveInventory.kt" \
   "$sources/FlightJournalOperations.kt" \
+  "$sources/FlightJourneyConnection.kt" \
   "$sources/FlightPhotoOrientation.kt" \
   "$sources/FlightTerrainMeshBuilder.kt" "$sources/FlightTerrainCpuScheduler.kt" \
   "$sources/FlightTerrainLodPolicy.kt" "$sources/FlightTerrainResidency.kt" \
@@ -108,6 +109,7 @@ java -Djava.io.tmpdir="$test_output" -cp "$test_libs/ktfmt.jar" org.jetbrains.ko
   "$repo_root/OsmAnd/test/java/net/osmand/test/junit/FlightSplitViewportTest.kt" \
   "$repo_root/OsmAnd/test/java/net/osmand/test/junit/FlightWaypointPlanTest.kt" \
   "$repo_root/OsmAnd/test/java/net/osmand/test/junit/FlightPreparationLogicTest.kt" \
+  "$repo_root/OsmAnd/test/java/net/osmand/test/junit/FlightJourneyConnectionTest.kt" \
   "$repo_root/OsmAnd/test/java/net/osmand/test/junit/FlightPhotoCalibrationPersistenceTest.kt" \
   "$repo_root/OsmAnd/test/java/net/osmand/test/junit/FlightPhotoDepthTest.kt" \
   "$repo_root/OsmAnd/test/java/net/osmand/test/junit/FlightTerrainPickingTest.kt" \
@@ -156,7 +158,7 @@ java -Djava.io.tmpdir="$test_output" -cp "$classpath" org.junit.runner.JUnitCore
   net.osmand.test.junit.FlightWaypointPlanTest \
   net.osmand.test.junit.FlightLiveDisplayStateTest \
   net.osmand.test.junit.FlightRecordingDecisionTest \
-  net.osmand.test.junit.FlightSplitViewportTest
+  net.osmand.test.junit.FlightSplitViewportTest net.osmand.test.junit.FlightJourneyConnectionTest
 cd "$repo_root"
 java -Djava.io.tmpdir="$test_output" -cp "$test_output:$classpath" org.junit.runner.JUnitCore \
   net.osmand.test.junit.FlightPreparationLogicTest net.osmand.test.junit.FlightRecordingLinesTest net.osmand.test.junit.FlightWorkspaceTest net.osmand.test.junit.FlightLocalNavigationTest net.osmand.test.junit.FlightPhotoCalibrationPersistenceTest net.osmand.test.junit.FlightPhotoDepthTest net.osmand.test.junit.FlightDownloadCancellationTest net.osmand.test.junit.FlightPhotoFitDiagnosticsTest net.osmand.test.junit.FlightCloudArchiveTest net.osmand.test.junit.FlightOfflineJourneyTest net.osmand.test.junit.FlightJournalSummaryMetadataTest net.osmand.test.junit.FlightLibraryPresentationTest

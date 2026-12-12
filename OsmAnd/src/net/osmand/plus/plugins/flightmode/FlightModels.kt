@@ -805,7 +805,8 @@ data class FlightJourneySummary(
 	val simulation: Boolean = false,
 	val departureMillis: Long? = null,
 	val terrainTileCount: Int = 0,
-	val satelliteTileCount: Int = 0
+	val satelliteTileCount: Int = 0,
+	val departureOffsetMinutes: Int = 0,
 )
 
 enum class FlightRecordingMode {

@@ -35,6 +35,7 @@ import net.osmand.plus.views.OsmandMapTileView
 import net.osmand.util.MapUtils
 
 internal val LocalFlightMapBlend = staticCompositionLocalOf { FlightMapBlend(0f) {} }
+internal val LocalFlightCenterAircraft = staticCompositionLocalOf<((FlightSample) -> Unit)?> { null }
 
 internal data class FlightMapBlend(val fraction: Float, val change: (Float) -> Unit)
 
@@ -57,6 +58,7 @@ internal fun FlightMapPanel(
     onMapPoint: ((Double, Double) -> Unit)? = null,
 ) {
     val host = LocalView.current
+    val centerAircraft = LocalFlightCenterAircraft.current
     val bounds by rememberUpdatedState(onBounds)
     var revision by remember { mutableIntStateOf(0) }
     val renderer = mapView?.mapRenderer
@@ -140,6 +142,7 @@ internal fun FlightMapPanel(
                     it.update(mapView, onExplore)
                     it.onMapPoint = onMapPoint
                     it.lockedCenter = state.snapshot?.sample.takeIf { state.mapCenterLocked }
+                    it.onCenterAircraft = centerAircraft
                     it.lockedBearingDegrees =
                         state.snapshot?.sample?.bearingDegrees.takeIf { state.mapHeadingLocked }
                 },

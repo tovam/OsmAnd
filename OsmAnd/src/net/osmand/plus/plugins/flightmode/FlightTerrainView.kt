@@ -96,7 +96,8 @@ class FlightTerrainView @JvmOverloads constructor(
 		onRenderStats: (FlightTerrainRenderStats) -> Unit,
 		inspection: FlightPhotoInspection? = null,
 		onPickingFrame: ((FlightPickingFrame) -> Unit)? = null,
-		reliefMapCamera: FlightReliefMapCamera? = null
+		reliefMapCamera: FlightReliefMapCamera? = null,
+		daylightOverride: Boolean = false,
 	) {
 		rendererErrorListener = onRendererError
 		renderStatsListener = onRenderStats
@@ -120,7 +121,8 @@ class FlightTerrainView @JvmOverloads constructor(
 			nativeMapOpacity,
 			spatialPhoto,
 			inspection,
-			reliefMapCamera
+			reliefMapCamera,
+			daylightOverride,
 		)
 		if (!paused) requestRender()
 	}
@@ -237,11 +239,13 @@ class FlightTerrainView @JvmOverloads constructor(
 			nativeMapOpacity: Float,
 			spatialPhoto: FlightSpatialPhotoOverlay?,
 			inspection: FlightPhotoInspection?,
-			reliefMapCamera: FlightReliefMapCamera?
+			reliefMapCamera: FlightReliefMapCamera?,
+			daylightOverride: Boolean,
 		) {
 			// One immutable publication: no frame can mix origins, aircraft and camera revisions.
 			this.viewState = RenderViewState(
 				scene = scene, sample = sample, inspection = inspection, reliefMapCamera = reliefMapCamera,
+				daylightOverride = daylightOverride,
 				windowPlacement = windowPlacement.clamped(), windowLook = windowLook.clamped(),
 				altitudeOverrideMeters = altitudeOverrideMeters, spatialPhoto = spatialPhoto?.clamped(),
 				shadingEnabled = shadingEnabled, shadowIntensity = shadowIntensity.coerceIn(0f, 1f),
@@ -391,7 +395,8 @@ class FlightTerrainView @JvmOverloads constructor(
 			val mapCamera = currentViewState.reliefMapCamera
 			val latitude = mapCamera?.eyeLatitude ?: inspection?.camera?.eyeLatitude ?: currentSample?.latitude ?: currentScene?.centerLatitude ?: 0.0
 			val longitude = mapCamera?.eyeLongitude ?: inspection?.camera?.eyeLongitude ?: currentSample?.longitude ?: currentScene?.centerLongitude ?: 0.0
-			val sun = FlightSunPosition.direction(
+			val sun = if (currentViewState.daylightOverride) FlightSunVector(-0.4f, -0.3f, 0.8660254f)
+			else FlightSunPosition.direction(
 				currentSample?.timestampMillis ?: System.currentTimeMillis(),
 				latitude,
 				longitude
@@ -1388,7 +1393,8 @@ class FlightTerrainView @JvmOverloads constructor(
 			val terrainOpacity: Float = 0.70f,
 			val nativeMapOpacity: Float = 0.58f,
 			val inspection: FlightPhotoInspection? = null,
-			val reliefMapCamera: FlightReliefMapCamera? = null
+			val reliefMapCamera: FlightReliefMapCamera? = null,
+			val daylightOverride: Boolean = false,
 		)
 
 		private data class RenderMesh(

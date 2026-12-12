@@ -2,14 +2,18 @@ package net.osmand.plus.plugins.flightmode
 
 import android.graphics.Rect
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlin.math.floor
 import kotlin.math.ln
 import net.osmand.plus.views.OsmandMapTileView
+import net.osmand.plus.R
 
 /** Both halves share one flight snapshot. Each owns a disjoint pointer surface. */
 @Composable
@@ -30,6 +34,8 @@ internal fun FlightMixedScreen(
     onSetHeadingLocked: (Boolean) -> Unit,
     onRequestPointingTerrain: (Double, Double) -> Unit,
     onSetMixedTerrainMap: (Boolean) -> Unit,
+    daylightOverride: Boolean,
+    onDaylightOverride: (Boolean) -> Unit,
 ) {
     var sceneAspectRatio by remember { mutableFloatStateOf(1f) }
     var pointingEnabled by remember { mutableStateOf(false) }
@@ -82,6 +88,7 @@ internal fun FlightMixedScreen(
                 terrainRenderStats = state.terrainRenderStats,
                 altitudeOverrideMeters = state.windowAltitudeOverrideMeters,
                 shadingEnabled = state.plan.shadowsEnabled,
+                daylightOverride = daylightOverride,
                 shadowIntensity = state.plan.shadowIntensity,
                 satelliteOpacity = state.satelliteOpacity,
                 satelliteQuality = state.plan.satelliteQuality,
@@ -126,6 +133,7 @@ internal fun FlightMixedScreen(
                 { pointingEnabled = it },
                 Modifier.align(Alignment.TopEnd).padding(6.dp),
             )
+            FlightDaylightButton(daylightOverride, onDaylightOverride, Modifier.align(Alignment.TopStart).padding(6.dp))
             if (pointingEnabled)
                 FlightPointingStatus(
                     selection,
@@ -244,4 +252,10 @@ internal fun FlightMixedScreen(
             )
         }
     }
+}
+
+@Composable
+internal fun FlightDaylightButton(enabled: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier) {
+    FilterChip(selected = enabled, onClick = { onChange(!enabled) }, modifier = modifier,
+        label = { Text(stringResource(R.string.flight_window_daylight_override)) })
 }

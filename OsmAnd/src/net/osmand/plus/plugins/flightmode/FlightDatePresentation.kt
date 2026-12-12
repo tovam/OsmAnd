@@ -22,6 +22,11 @@ internal data class FlightDateRange(
 
 internal data class FlightDateText(val compact: String, val start: String, val end: String?)
 
+internal fun formatFlightLibraryDate(timestamp: Long, offsetMinutes: Int): String =
+    SimpleDateFormat("dd/MM/yyyy", Locale.ROOT)
+        .apply { timeZone = SimpleTimeZone(offsetMinutes.coerceIn(-720, 840) * 60_000, "flight-date") }
+        .format(Date(timestamp))
+
 /** Use flight timestamps, never file/save dates, the playhead, or the predicted live future. */
 internal fun flightDateRange(
     trip: FlightTrip?,

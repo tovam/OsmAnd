@@ -10,7 +10,7 @@ import org.json.JSONObject
 /** Small, disposable sidecars. Listing never materializes a journal's measurements or media. */
 internal object FlightJournalSummaries {
     private val indexLock = Any()
-    private const val SUMMARY_SCHEMA_VERSION = 2
+    private const val SUMMARY_SCHEMA_VERSION = 3
 
     /** A list refresh cannot roll back a save or resurrect a copy removed while it was reading. */
     fun mergeListing(
@@ -49,6 +49,7 @@ internal object FlightJournalSummaries {
                         photoCount = json.getInt("photos"),
                         simulation = json.optBoolean("simulation", false),
                         departureMillis = json.optNullableLong("departureMillis"),
+                        departureOffsetMinutes = json.optInt("departureOffsetMinutes"),
                         terrainTileCount = json.optInt("terrainTileCount", 0),
                         satelliteTileCount = json.optInt("satelliteTileCount", 0),
                     )
@@ -81,6 +82,7 @@ internal object FlightJournalSummaries {
                     .put("photos", summary.photoCount)
                     .put("simulation", summary.simulation)
                     .putOptional("departureMillis", summary.departureMillis)
+                    .put("departureOffsetMinutes", summary.departureOffsetMinutes)
                     .put("terrainTileCount", summary.terrainTileCount)
                     .put("satelliteTileCount", summary.satelliteTileCount)
             val atomic = AtomicFile(sidecar(file))
@@ -103,7 +105,8 @@ internal object FlightJournalSummaries {
         var samples = 0
         var photos = 0
         var simulation = false
-        var departureMillis: Long? = null
+        var departure: Pair<Long?, Int> = null to 0
+        var recordedStart: Long? = null
         var terrainTileCount = 0
         var satelliteTileCount = 0
         val stops = mutableListOf<FlightStop>()
@@ -121,7 +124,11 @@ internal object FlightJournalSummaries {
                     } else {
                         reader.beginObject()
                         while (reader.hasNext()) when (reader.nextName()) {
-                            "samples" -> samples = countArray(reader)
+                            "samples" -> {
+                                val summary = scanSamples(reader)
+                                samples = summary.first
+                                recordedStart = summary.second
+                            }
                             else -> reader.skipValue()
                         }
                         reader.endObject()
@@ -155,7 +162,7 @@ internal object FlightJournalSummaries {
                                     reader.endArray()
                                 }
                             }
-                            "preparation" -> departureMillis = scanDeparture(reader)
+                            "preparation" -> departure = scanDeparture(reader)
                             else -> reader.skipValue()
                         }
                         reader.endObject()
@@ -179,10 +186,38 @@ internal object FlightJournalSummaries {
             samples,
             photos,
             simulation,
-            departureMillis,
+            if (simulation) departure.first ?: recordedStart else recordedStart ?: departure.first,
             terrainTileCount,
             satelliteTileCount,
+            departure.second,
         )
+    }
+
+    private fun scanSamples(reader: JsonReader): Pair<Int, Long?> {
+        if (reader.peek() == JsonToken.NULL) {
+            reader.nextNull()
+            return 0 to null
+        }
+        var count = 0
+        var first: Long? = null
+        reader.beginArray()
+        while (reader.hasNext()) {
+            count++
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            reader.beginObject()
+            while (reader.hasNext()) {
+                if (reader.nextName() == "timestampMillis") {
+                    val time = nextLongOrDefault(reader, 0)
+                    if (time > 0) first = minOf(first ?: time, time)
+                } else reader.skipValue()
+            }
+            reader.endObject()
+        }
+        reader.endArray()
+        return count to first
     }
 
     private fun countArray(reader: JsonReader): Int {
@@ -224,12 +259,13 @@ internal object FlightJournalSummaries {
         return reader.nextLong()
     }
 
-    private fun scanDeparture(reader: JsonReader): Long? {
+    private fun scanDeparture(reader: JsonReader): Pair<Long?, Int> {
         if (reader.peek() == JsonToken.NULL) {
             reader.nextNull()
-            return null
+            return null to 0
         }
         var departure: Long? = null
+        var offset = 0
         reader.beginObject()
         while (reader.hasNext()) {
             when (reader.nextName()) {
@@ -239,11 +275,12 @@ internal object FlightJournalSummaries {
                 } else {
                     reader.nextLong().takeIf { it > 0L }
                 }
+                "departureOffset" -> offset = nextLongOrDefault(reader, 0).coerceIn(-720, 840).toInt()
                 else -> reader.skipValue()
             }
         }
         reader.endObject()
-        return departure
+        return departure to offset
     }
 
     private fun scanOfflineAssets(reader: JsonReader): Pair<Int, Int> {

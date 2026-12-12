@@ -98,7 +98,7 @@ internal fun FlightUiState.hasSameJournalContentAs(
         ignoredTimeRanges == source.ignoredTimeRanges &&
         automaticFlightTimes == source.automaticFlightTimes && restoredTimeRanges == source.restoredTimeRanges &&
         (!includeMeasurements || batteryHistory == source.batteryHistory) &&
-        (!includeTrip || trip == source.trip)
+        (!includeTrip || trip?.recording() == source.trip?.recording())
 
 /** Offline downloads do not change the cloud payload; edits and new recorded fixes do. */
 internal fun FlightJourney.hasSameCloudContentAs(other: FlightJourney): Boolean =

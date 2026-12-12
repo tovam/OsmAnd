@@ -1747,11 +1747,14 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 	}
 
 	private fun schedulePhotoPersistence() {
+		if (!uiState.journeyDirty) return
 		if (uiState.journeyId == null && uiState.trip == null) return
 		photoPersistenceJob?.cancel()
 		photoPersistenceJob = viewModelScope.launch {
 			delay(PHOTO_PERSISTENCE_DEBOUNCE_MILLIS)
-			persistJourney(showConfirmation = false)
+			if (uiState.journeyDirty && !uiState.loadingTrip && !uiState.savingJourney && !uiState.savingPreparation) {
+				persistJourney(showConfirmation = false)
+			}
 		}
 	}
 
@@ -1761,6 +1764,27 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 
 	fun openJourneyDetails(id: String) {
 		openJourneyAt(id, details = true)
+	}
+
+	fun connectLocalJourneys(firstId: String, secondId: String, stopover: String) {
+		runJournalNavigation {
+			savePendingLocalChanges()
+			val saved = withContext(Dispatchers.IO) {
+				val live = FlightRecordingService.state.value
+				check(!live.running || live.journeyId !in setOf(firstId, secondId)) {
+					app.getString(net.osmand.plus.R.string.flight_merge_invalid)
+				}
+				val result = connectFlightJourneys(journeyStore.load(firstId), journeyStore.load(secondId),
+					UUID.randomUUID().toString(), System.currentTimeMillis(), stopover.take(256),
+					app.getString(net.osmand.plus.R.string.flight_plan_departure),
+					app.getString(net.osmand.plus.R.string.flight_plan_arrival))
+					?: throw IllegalArgumentException(app.getString(net.osmand.plus.R.string.flight_merge_invalid))
+				journeyStore.save(result)
+			}
+			applyJourney(saved, details = true)
+			uiState = uiState.copy(detailReturnPage = FlightPage.JOURNEYS,
+				savedJourneys = (uiState.savedJourneys + saved.toLibrarySummary()).sortedWith(flightDepartureOrder))
+		}
 	}
 
 	private fun openJourneyAt(id: String, details: Boolean) {
@@ -1816,6 +1840,7 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 	private suspend fun savePendingLocalChanges() {
 		photoPersistenceJob?.cancelAndJoin()
 		photoPersistenceJob = null
+		if (!uiState.journeyDirty && !uiState.savingJourney && !uiState.savingPreparation) return
 		// Also waits for an autosave already writing to disk. Snapshots are captured under the lock.
 		preparationSaveMutex.withLock { }
 		if (!uiState.journeyDirty) return
@@ -1845,6 +1870,13 @@ class FlightModeViewModel(application: Application) : AndroidViewModel(applicati
 	}
 
 	fun closeWorkspace(close: () -> Unit) {
+		if (!uiState.loadingTrip && !uiState.journeyDirty && !uiState.savingJourney &&
+			!uiState.savingPreparation && uiState.pendingPhotos.isEmpty()) {
+			journalOperations.invalidate()
+			photoPersistenceJob?.cancel()
+			close()
+			return
+		}
 		runJournalNavigation {
 			savePendingLocalChanges()
 			close()

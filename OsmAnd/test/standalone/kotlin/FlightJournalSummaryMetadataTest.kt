@@ -44,7 +44,7 @@ class FlightJournalSummaryMetadataTest {
         assertEquals(1234L, summary.departureMillis)
         assertEquals(1, summary.terrainTileCount)
         assertEquals(1, summary.satelliteTileCount)
-        assertEquals(2, JSONObject(FlightJournalSummaries.sidecar(journal).readText()).getInt("schemaVersion"))
+        assertEquals(3, JSONObject(FlightJournalSummaries.sidecar(journal).readText()).getInt("schemaVersion"))
     }
 
     @Test
@@ -61,6 +61,7 @@ class FlightJournalSummaryMetadataTest {
             departureMillis = 1234L,
             terrainTileCount = 7,
             satelliteTileCount = 8,
+            departureOffsetMinutes = 120,
         )
         FlightJournalSummaries.write(journal, expected)
 
@@ -105,6 +106,16 @@ class FlightJournalSummaryMetadataTest {
         assertEquals(0, simulated.sampleCount)
         assertFalse(recorded.simulation)
         assertEquals(2, recorded.sampleCount)
+    }
+
+    @Test
+    fun firstRecordedFixTakesPrecedenceOverThePlanAndSaveDate() {
+        val source = journalJson(id = "recorded", name = "Recorded", simulation = false,
+            plan = "\"preparation\":{\"departure\":1234,\"departureOffset\":120},\"stops\":[]")
+            .replace("\"samples\":[]", "\"samples\":[{\"timestampMillis\":0},{\"timestampMillis\":5678},{\"timestampMillis\":9876}]")
+        val summary = FlightJournalSummaries.scan(StringReader(source), modified = 10L)
+        assertEquals(5678L, summary.departureMillis)
+        assertEquals(120, summary.departureOffsetMinutes)
     }
 
     @Test

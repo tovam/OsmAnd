@@ -1,5 +1,22 @@
 package net.osmand.plus.plugins.flightmode
 
+import kotlin.math.*
+
+/** Offset the sea-level camera target so its centre ray passes through the raised aircraft. */
+internal fun flightAircraftMapTarget(
+    latitude: Double, longitude: Double, height: Float, elevation: Float, azimuth: Float,
+): Pair<Double, Double> {
+    if (!height.isFinite() || !elevation.isFinite() || !azimuth.isFinite() || elevation >= 89.99f)
+        return latitude to longitude
+    val lat = Math.toRadians(latitude.coerceIn(-85.05112878, 85.05112878))
+    val distance = height / tan(Math.toRadians(elevation.coerceAtLeast(5f).toDouble()))
+    val projected = distance / (6_378_137.0 * cos(lat))
+    val yaw = Math.toRadians(azimuth.toDouble())
+    val y = asinh(tan(lat)) + projected * cos(yaw)
+    val lon = longitude + Math.toDegrees(projected * sin(yaw))
+    return Math.toDegrees(atan(sinh(y))).coerceIn(-85.05112878, 85.05112878) to
+        ((lon + 540.0) % 360.0 - 180.0)
+}
 /** Heading lock always includes position lock and follow; releasing either releases heading too. */
 internal fun FlightUiState.withMapFollowing(following: Boolean): FlightUiState = copy(
     mapFollowing = following,

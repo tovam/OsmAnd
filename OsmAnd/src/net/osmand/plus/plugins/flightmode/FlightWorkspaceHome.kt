@@ -33,6 +33,7 @@ internal fun FlightWorkspaceHome(
     onInternalTrack: () -> Unit,
     onClose: () -> Unit,
     onCloud: (String?) -> Unit,
+    onConnect: (String, String, String) -> Unit,
 ) {
     val cloud = LocalFlightCloudUi.current?.controller
     val favorites = LocalFlightFavorites.current
@@ -41,6 +42,12 @@ internal fun FlightWorkspaceHome(
     var menu by remember { mutableStateOf(false) }
     var filterMenu by remember { mutableStateOf(false) }
     var create by rememberSaveable { mutableStateOf(false) }
+    var merge by rememberSaveable { mutableStateOf(false) }
+    val mergeCandidates = remember(state.savedJourneys, state.activeRecording.journeyId, state.activeRecording.running) {
+        state.savedJourneys.filter { !it.simulation && it.sampleCount > 0 &&
+            (!state.activeRecording.running || it.id != state.activeRecording.journeyId) }
+            .sortedWith(flightDepartureOrder)
+    }
     val planned =
         when (state.page) {
             FlightPage.PLANS -> true
@@ -115,6 +122,11 @@ internal fun FlightWorkspaceHome(
             Text(stringResource(R.string.flight_create_tracking))
         }
         FlightActiveRecordingStrip(state, onOpen, onDetails)
+        if (state.page != FlightPage.PLANS && mergeCandidates.size >= 2) {
+            TextButton(onClick = { merge = true }, enabled = !state.loadingTrip) {
+                Text(stringResource(R.string.flight_merge_title))
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             listOf(
                     FlightPage.HOME to R.string.flight_cloud_all,
@@ -222,6 +234,67 @@ internal fun FlightWorkspaceHome(
             },
         )
     }
+    if (merge) FlightConnectionDialog(mergeCandidates, { merge = false }) { first, second, city ->
+        merge = false
+        onConnect(first, second, city)
+    }
+}
+
+@Composable
+private fun FlightConnectionDialog(
+    candidates: List<FlightJourneySummary>,
+    onClose: () -> Unit,
+    onConnect: (String, String, String) -> Unit,
+) {
+    var firstId by rememberSaveable { mutableStateOf<String?>(null) }
+    var secondId by rememberSaveable { mutableStateOf<String?>(null) }
+    var city by rememberSaveable { mutableStateOf("") }
+    var selecting by rememberSaveable { mutableIntStateOf(0) }
+    val selectedId = if (selecting == 1) firstId else secondId
+    val first = candidates.firstOrNull { it.id == firstId }
+    val second = candidates.firstOrNull { it.id == secondId }
+    AlertDialog(
+        onDismissRequest = { if (selecting != 0) selecting = 0 else onClose() },
+        title = { Text(stringResource(when (selecting) {
+            1 -> R.string.flight_merge_first
+            2 -> R.string.flight_merge_second
+            else -> R.string.flight_merge_title
+        })) },
+        text = {
+            if (selecting == 0) Column {
+                Text(stringResource(R.string.flight_merge_hint))
+                TextButton(onClick = { selecting = 1 }) {
+                    Text(stringResource(R.string.flight_merge_first) + (first?.let { " · ${it.name}" } ?: ""))
+                }
+                TextButton(onClick = { selecting = 2 }) {
+                    Text(stringResource(R.string.flight_merge_second) + (second?.let { " · ${it.name}" } ?: ""))
+                }
+                OutlinedTextField(city, { city = it.take(256) }, singleLine = true,
+                    label = { Text(stringResource(R.string.flight_merge_city)) })
+            } else LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(candidates.filterNot { it.id == (if (selecting == 1) secondId else firstId) }, key = { it.id }) { row ->
+                    TextButton(onClick = {
+                        if (selecting == 1) firstId = row.id else secondId = row.id
+                        selecting = 0
+                    }) {
+                        val date = row.departureMillis?.let { formatFlightLibraryDate(it, row.departureOffsetMinutes) }
+                        Text(listOfNotNull(row.name, date).joinToString(" · "),
+                            color = if (row.id == selectedId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (selecting == 0) TextButton(enabled = first != null && second != null, onClick = {
+                if (first != null && second != null) onConnect(first.id, second.id, city)
+            }) { Text(stringResource(R.string.flight_merge_confirm)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (selecting != 0) selecting = 0 else onClose() }) {
+                Text(stringResource(R.string.shared_string_cancel))
+            }
+        },
+    )
 }
 
 @Composable

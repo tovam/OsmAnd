@@ -57,7 +57,6 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 	private var tubeBridgeAvailable = true
 	private var pointGeometryDirty = true
 	private var photoGeometryDirty = true
-	private var aircraftDirty = true
 
 	private var nativeTrip: FlightTrip? = null
 	private var nativeHeights = FloatArray(0)
@@ -111,13 +110,15 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 	private var recordedPointImageDensity = Float.NaN
 	private var photoMarkersCollection: MapMarkersCollection? = null
 	private var aircraftLinesCollection: VectorLinesCollection? = null
+	private var aircraftTether: VectorLine? = null
+	private var tetherSample: FlightSample? = null
+	private var tetherAltitudeMeters = Float.NaN
 	private var aircraftMarkerCollection: MapMarkersCollection? = null
 	private var aircraftMarker: MapMarker? = null
 	private var aircraftMarkerSizePx = 0
 	private var aircraftModel: Model3D? = null
 	private var aircraftModelRequested = false
 	private var aircraftGroundAltitudeMeters = Float.NaN
-	private var lastAircraftVectorUpdateMillis = 0L
 	private val fallbackAircraftBitmap: Bitmap? by lazy(LazyThreadSafetyMode.NONE) {
 		runCatching {
 			context.assets.open(AIRCRAFT_FALLBACK_BITMAP_ASSET).use { stream ->
@@ -177,7 +178,6 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		}
 		if (previous.showPoints != showPoints) pointGeometryDirty = true
 		if (previous.photos != photos) photoGeometryDirty = true
-		if (previous.sample != sample) aircraftDirty = true
 		view?.refreshMap()
 	}
 
@@ -196,7 +196,6 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 			if (model != null && aircraftModel !== model) {
 				aircraftModel = model
 				clearAircraftMarkerCollection()
-				aircraftDirty = true
 				view?.refreshMap()
 			}
 			true
@@ -204,7 +203,6 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		if (loadedImmediately != null) {
 			aircraftModel = loadedImmediately
 			clearAircraftMarkerCollection()
-			aircraftDirty = true
 		}
 	}
 
@@ -226,7 +224,6 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 			routeGeometryDirty = true
 			pointGeometryDirty = true
 			photoGeometryDirty = true
-			aircraftDirty = true
 			mapRendererChanged = false
 		}
 		if (routeGeometryDirty) rebuildRoute(current.trip, current.routePaths)
@@ -237,17 +234,14 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 			renderer.getLocationHeightInMeters(point31(sample))
 				.takeIf { it > NativeUtilities.MIN_ALTITUDE_VALUE }
 		} ?: 0f
-		if (aircraftGroundChanged(groundAltitudeMeters)) aircraftDirty = true
+		val altitude = current.sample?.let { visualHeightForSample(current.trip, it) }
 		updateAircraftMarker(
 			trip = current.trip,
 			sample = current.sample,
+			altitude = altitude,
 			iconSizePx = aircraftIconSizePixels(tileBox)
 		)
-		val now = android.os.SystemClock.uptimeMillis()
-		if (aircraftDirty && (current.sample == null || now - lastAircraftVectorUpdateMillis >= AIRCRAFT_VECTOR_UPDATE_INTERVAL_MILLIS)) {
-			updateAircraftTether(current.trip, current.sample, groundAltitudeMeters)
-			lastAircraftVectorUpdateMillis = now
-		}
+		updateAircraftTether(current.sample, altitude, groundAltitudeMeters)
 
 		routeLinesCollection?.let { if (!renderer.hasSymbolsProvider(it)) renderer.addSymbolsProvider(it) }
 		hypothesisCollection?.let { if (!renderer.hasSymbolsProvider(it)) renderer.addSymbolsProvider(it) }
@@ -540,59 +534,53 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 	}
 
 	private fun updateAircraftTether(
-		trip: FlightTrip?,
 		sample: FlightSample?,
+		altitude: Float?,
 		groundAltitudeMeters: Float
 	) {
-		clearAircraftLinesCollection()
-		aircraftGroundAltitudeMeters = groundAltitudeMeters
-		if (sample == null) {
-			aircraftDirty = false
+		if (sample == null || altitude == null || altitude <= groundAltitudeMeters + MINIMUM_TETHER_HEIGHT_METERS) {
+			if (tetherSample != null) aircraftTether?.setIsHidden(true)
+			tetherSample = null
 			return
 		}
-
-		val altitude = visualHeightForSample(trip, sample)
-		val direction = (sample.bearingDegrees ?: estimateBearing(trip, sample) ?: 0f).toDouble()
+		if (tetherSample == sample && tetherAltitudeMeters == altitude && !aircraftGroundChanged(groundAltitudeMeters)) return
+		// Keep the provider attached across fixes. Removing it blanks the line while the next
+		// geometry is being prepared. A single tube also avoids two overlapping flat ribbons.
+		val collection = aircraftLinesCollection ?: VectorLinesCollection(true).also { aircraftLinesCollection = it }
 		val center = LatLon(sample.latitude, sample.longitude)
-		val collection = VectorLinesCollection(true)
-		val lineScale = GeometryWayDrawer.getVectorLineScale(application).toDouble()
-		if (altitude > groundAltitudeMeters + MINIMUM_TETHER_HEIGHT_METERS) {
-			// A sub-metre horizontal separation keeps the native line non-degenerate. In world
-			// coordinates this still reads as a vertical from the exact aircraft position.
-			val ground = destination(center, TETHER_HORIZONTAL_OFFSET_METERS, direction + 90.0)
-			val points = QVectorPointI().apply {
-				add(point31(ground))
-				add(point31(center))
-			}
-			val heights = QListFloat().apply {
-				add(groundAltitudeMeters + TETHER_GROUND_CLEARANCE_METERS)
-				add(altitude)
-			}
-			buildNativeStroke(
-				collection, AIRCRAFT_LINE_ID_START, pointsOrder - 3,
-				(TETHER_WIDTH_DP + TETHER_SLEEVE_EXTRA_WIDTH_DP) * lineScale,
-				TETHER_SLEEVE_COLOR, points, heights
-			)
-			buildNativeStroke(
-				collection, AIRCRAFT_LINE_ID_START + 1, pointsOrder - 4,
-				TETHER_WIDTH_DP * lineScale, TETHER_COLOR, points, heights
-			)
+		// Distinct map coordinates survive native 2D clipping even for a vertical segment.
+		val points = QVectorPointI().apply {
+			add(point31(destination(center, TETHER_HORIZONTAL_OFFSET_METERS, 90.0)))
+			add(point31(center))
 		}
-		if (collection.getLinesCount() > 0) aircraftLinesCollection = collection
-		aircraftDirty = false
+		val heights = QListFloat().apply {
+			add(groundAltitudeMeters + TETHER_GROUND_CLEARANCE_METERS)
+			add(altitude)
+		}
+		val width = TETHER_WIDTH_DP * GeometryWayDrawer.getVectorLineScale(application)
+		val tether = aircraftTether
+		if (tether == null) {
+			aircraftTether = buildNativeStroke(collection, AIRCRAFT_LINE_ID_START, pointsOrder - 4,
+				width, TETHER_COLOR, points, heights).also { enableFlightTube(it) }
+		} else {
+			updateNativeStroke(tether, width, points, heights)
+		}
+		tetherSample = sample
+		tetherAltitudeMeters = altitude
+		aircraftGroundAltitudeMeters = groundAltitudeMeters
 	}
 
 	private fun updateAircraftMarker(
 		trip: FlightTrip?,
 		sample: FlightSample?,
+		altitude: Float?,
 		iconSizePx: Int
 	) {
-		if (sample == null) {
+		if (sample == null || altitude == null) {
 			aircraftMarker?.setIsHidden(true)
 			return
 		}
 		val model = aircraftModel ?: return
-		val altitude = visualHeightForSample(trip, sample)
 		val direction = sample.bearingDegrees ?: estimateBearing(trip, sample) ?: 0f
 		if (aircraftMarker == null || aircraftMarkerSizePx != iconSizePx) {
 			clearAircraftMarkerCollection()
@@ -678,7 +666,7 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		return heights
 	}
 
-	private fun visualHeightForSample(trip: FlightTrip?, sample: FlightSample): Float {
+	internal fun visualHeightForSample(trip: FlightTrip?, sample: FlightSample): Float {
 		sample.altitudeMeters?.takeIf(::isUsableAltitude)?.let {
 			return it.toFloat() + VISUAL_CLEARANCE_METERS
 		}
@@ -812,6 +800,9 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		val renderer = mapRenderer
 		aircraftLinesCollection?.let { renderer?.removeSymbolsProvider(it) }
 		aircraftLinesCollection = null
+		aircraftTether = null
+		tetherSample = null
+		tetherAltitudeMeters = Float.NaN
 	}
 
 	private fun clearNativeCollections() {
@@ -823,7 +814,6 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		nativeTrip = null
 		nativeHeights = FloatArray(0)
 		aircraftGroundAltitudeMeters = Float.NaN
-		lastAircraftVectorUpdateMillis = 0L
 	}
 
 	override fun cleanupResources() {
@@ -848,9 +838,7 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		private const val AIRCRAFT_ICON_SIZE_QUANTUM_DP = 4.0 / 3.0
 		private const val AIRCRAFT_MINIMUM_BITMAP_PIXELS = 16
 		private const val AIRCRAFT_MODEL_DIRECTION_OFFSET_DEGREES = -90f
-		private const val AIRCRAFT_VECTOR_UPDATE_INTERVAL_MILLIS = 200L
 		private const val TETHER_WIDTH_DP = 8.2
-		private const val TETHER_SLEEVE_EXTRA_WIDTH_DP = 4.4
 		private const val TETHER_HORIZONTAL_OFFSET_METERS = 0.10
 		private const val TETHER_GROUND_CLEARANCE_METERS = 1.5f
 		private const val MINIMUM_TETHER_HEIGHT_METERS = 8f
@@ -872,6 +860,5 @@ class FlightReplayMapLayer(context: Context) : OsmandMapLayer(context) {
 		private val POINT_COLOR = Color.rgb(255, 145, 58)
 		private val PHOTO_COLOR = Color.rgb(123, 224, 163)
 		private val TETHER_COLOR = Color.rgb(255, 58, 58)
-		private val TETHER_SLEEVE_COLOR = Color.argb(220, 72, 0, 0)
 	}
 }

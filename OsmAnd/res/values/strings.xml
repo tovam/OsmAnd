@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
+    <string name="flight_window_daylight_override">Daylight</string>
+    <string name="flight_merge_title">Join two flights with a stopover</string>
+    <string name="flight_merge_first">First recording</string>
+    <string name="flight_merge_second">Next recording</string>
+    <string name="flight_merge_city">Stopover city (optional)</string>
+    <string name="flight_merge_hint">The arrival of the first flight and departure of the second become one stopover. A new flight is saved on this phone; both originals are kept.</string>
+    <string name="flight_merge_confirm">Join flights</string>
+    <string name="flight_merge_invalid">Choose two finished recordings with GPS timestamps, in order and without overlapping times.</string>
     <string name="flight_create_tracking">Create a flight recording</string>
     <string name="flight_create_tracking_hint">You can start GPS right away. Add cities and stopovers later, even after recording.</string>
     <string name="flight_start_gps_now">Start GPS recording</string>

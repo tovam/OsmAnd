@@ -28,7 +28,7 @@ internal fun FlightDateCaption(
     val dates =
         remember(state.trip, state.plan.preparation, planned, state.simulatedJourney, ongoing) {
             flightDateRange(
-                state.trip,
+                state.trip?.recording(),
                 state.plan.preparation,
                 planned,
                 state.simulatedJourney,

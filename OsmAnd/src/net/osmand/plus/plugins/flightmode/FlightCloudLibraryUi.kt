@@ -70,7 +70,7 @@ internal fun flightLibraryRows(
 ): List<FlightLibraryRow> {
     return flightCloudRows(local, cloud?.remote.orEmpty(), cloud?.bindings.orEmpty())
         .filter { planned == null || it.isPlan() == planned }
-        .sortedByDescending { it.local?.updatedAtMillis ?: it.remote!!.updatedAt }
+        .orderedByFlightDeparture()
 }
 
 @Composable
@@ -154,9 +154,8 @@ internal fun FlightCloudListRow(
                         lineHeight = 13.sp,
                     )
             }
-            val date =
-                DateFormat.getDateInstance(DateFormat.SHORT)
-                    .format(Date(local?.updatedAtMillis ?: row.remote!!.updatedAt))
+            val date = local?.departureMillis?.let { formatFlightLibraryDate(it, local.departureOffsetMinutes) }
+                ?: stringResource(R.string.flight_dates_unknown)
             Text(
                 stringResource(
                     R.string.flight_library_row_summary,

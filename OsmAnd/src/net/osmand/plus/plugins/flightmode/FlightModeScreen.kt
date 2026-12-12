@@ -266,9 +266,11 @@ fun FlightModeScreen(
 	onOfflineSimulation: (Boolean) -> Unit = {},
 	onSimulateLive: () -> Unit = {},
 	onOpenJourneyDetails: (String) -> Unit = onOpenJourney,
+	onConnectJourneys: (String, String, String) -> Unit = { _, _, _ -> },
 	onImportPhotos: () -> Unit = onPhotoAction,
 	onSplitMapBounds: (android.graphics.Rect?) -> Unit = {},
 	onMapSatelliteBlend: (Float) -> Unit = {},
+	onCenterAircraft: ((FlightSample) -> Unit)? = null,
 	onPhotoEditorVisibilityChanged: (Boolean) -> Unit = {},
 	onSetWindowLook: (FlightWindowLook) -> Unit = {}
 ) {
@@ -293,6 +295,7 @@ fun FlightModeScreen(
 	CompositionLocalProvider(LocalFlightFavorites provides favorites, LocalFlightCloudUi provides FlightCloudUi(cloud, openCloud, onSaveJourney),
 		LocalFlightOfflineAction provides onOfflineSimulation,
 		LocalFlightCameraAction provides onPhotoAction,
+		LocalFlightCenterAircraft provides onCenterAircraft,
 		LocalFlightMapBlend provides FlightMapBlend(satelliteBlend) { satelliteBlend = it }) {
 	MaterialTheme(
 		colorScheme = darkColorScheme(
@@ -306,6 +309,7 @@ fun FlightModeScreen(
 	) {
 		val safeDrawingInsets = WindowInsets.safeDrawing
 		var includeFutureProfile by rememberSaveable(state.journeyId) { mutableStateOf(true) }
+		var daylightOverride by rememberSaveable(state.journeyId) { mutableStateOf(false) }
 		var routeEditor by remember(state.journeyId) { mutableStateOf<Boolean?>(null) }
         var previousLiveStops by remember(state.journeyId) { mutableStateOf<List<FlightStop>?>(null) }
         val onTilePrecision: (Boolean, Int) -> Unit = { satellite, zoom ->
@@ -409,7 +413,7 @@ fun FlightModeScreen(
 			when (state.page) {
 				FlightPage.HOME, FlightPage.PLANS, FlightPage.JOURNEYS -> FlightWorkspaceHome(state, onPageChange,
 					onOpenJourney, onOpenJourneyDetails, { onNewPreparation(false) }, onStartNewLive,
-					onImportTrip, onSelectInternalTrack, onClose, openCloud)
+					onImportTrip, onSelectInternalTrack, onClose, openCloud, onConnectJourneys)
 				FlightPage.DETAIL -> FlightDetailScreen(state, { page ->
 					if (page == FlightPage.MAP && state.liveState.running) onReturnLive()
 					onPageChange(page)
@@ -454,6 +458,8 @@ fun FlightModeScreen(
 				)
 				FlightPage.WINDOW -> WindowScreen(
 					state = state,
+					daylightOverride = daylightOverride,
+					onDaylightOverride = { daylightOverride = it },
 					includeFutureProfile = includeFutureProfile,
 					onIncludeFutureProfile = { includeFutureProfile = it },
 					onClose = onClose,
@@ -496,7 +502,7 @@ fun FlightModeScreen(
 					{ onSetMapFollowing(false) }, onSplitMapBounds, onMoveWindowLook, onChangeWindowZoom,
 					onRecenterWindowLook, onRetryTerrain, onTerrainRendererError, onTerrainRenderStats,
 					{ onSetMapFollowing(!state.mapFollowing) }, { onSetMapCenterLocked(!state.mapCenterLocked) },
-					onSetMapHeadingLocked, onRequestPointingTerrain, onSetMixedTerrainMap)
+					onSetMapHeadingLocked, onRequestPointingTerrain, onSetMixedTerrainMap, daylightOverride, { daylightOverride = it })
 				FlightPage.WINDOW_SETUP -> WindowSetupScreen(
 					state = state,
 					onBack = { onPageChange(FlightPage.WINDOW) },
@@ -989,6 +995,8 @@ private fun LiveTimelineAction(state: FlightUiState, onReturnLive: () -> Unit) {
 @Composable
 private fun WindowScreen(
 	state: FlightUiState,
+	daylightOverride: Boolean,
+	onDaylightOverride: (Boolean) -> Unit,
 	includeFutureProfile: Boolean,
 	onIncludeFutureProfile: (Boolean) -> Unit,
 	onClose: () -> Unit,
@@ -1053,6 +1061,7 @@ private fun WindowScreen(
 				showTerrainDiagnostics = showTerrainDiagnostics,
 				altitudeOverrideMeters = state.windowAltitudeOverrideMeters,
 				shadingEnabled = state.plan.shadowsEnabled,
+				daylightOverride = daylightOverride,
 				shadowIntensity = state.plan.shadowIntensity,
 				satelliteOpacity = state.satelliteOpacity,
 				satelliteQuality = state.plan.satelliteQuality,
@@ -1077,6 +1086,7 @@ private fun WindowScreen(
 				onRenderStats = onTerrainRenderStats,
 				modifier = Modifier.fillMaxSize()
 			)
+			FlightDaylightButton(daylightOverride, onDaylightOverride, Modifier.align(Alignment.TopStart).padding(6.dp))
             key(state.journeyId) {
                 FlightWindowMotionControls(state.windowLook, state.windowPlacement, state.snapshot?.sample?.bearingDegrees, sensorAiming, { sensorAiming = it },
                     { target -> if (sensorAiming) onSetLook(target) },
@@ -2835,6 +2845,7 @@ internal fun FlightWindowScene(
 	terrainRenderStats: FlightTerrainRenderStats,
 	altitudeOverrideMeters: Float?,
 	shadingEnabled: Boolean,
+	daylightOverride: Boolean,
 	shadowIntensity: Float,
 	satelliteOpacity: Float,
 	satelliteQuality: FlightSatelliteQuality,
@@ -2952,6 +2963,7 @@ internal fun FlightWindowScene(
 			windowLook = look,
 			altitudeOverrideMeters = altitudeOverrideMeters,
 			shadingEnabled = shadingEnabled,
+			daylightOverride = daylightOverride,
 			shadowIntensity = shadowIntensity,
 			satelliteOpacity = satelliteOpacity,
 			showSatelliteQualityOverlay = showSatelliteQualityOverlay,

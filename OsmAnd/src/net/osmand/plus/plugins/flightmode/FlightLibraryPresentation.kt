@@ -11,10 +11,18 @@ internal fun FlightJourney.toLibrarySummary() =
         trip.samples.size,
         photos.size,
         simulation,
-        plan.preparation?.departureMillis?.takeIf { it > 0 },
+        flightDateRange(trip.recording(), plan.preparation, trip.samples.isEmpty(), simulation, false)?.startMillis,
         offlineAssets.terrainTileCount,
         offlineAssets.standardSatelliteTileCount,
+        plan.preparation?.departureOffsetMinutes ?: 0,
     )
+
+internal val flightDepartureOrder = compareByDescending<FlightJourneySummary> { it.departureMillis }
+    .thenBy { it.name }.thenBy { it.id }
+
+internal fun List<FlightLibraryRow>.orderedByFlightDeparture(): List<FlightLibraryRow> =
+    sortedWith(compareByDescending<FlightLibraryRow> { it.local?.departureMillis }
+        .thenBy { it.name }.thenBy { it.key })
 
 internal enum class FlightLibraryGpsState {
     RECORDING,

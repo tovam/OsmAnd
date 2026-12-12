@@ -28,6 +28,7 @@ internal fun FlightTerrainSurface(
     rendererRevision: Int = 0,
     onPickingFrame: ((FlightPickingFrame) -> Unit)? = null,
     reliefMapCamera: FlightReliefMapCamera? = null,
+    daylightOverride: Boolean = false,
 ) {
     key(rendererRevision) {
         val context = LocalContext.current
@@ -59,6 +60,7 @@ internal fun FlightTerrainSurface(
                     inspection = inspection,
                     onPickingFrame = onPickingFrame,
                     reliefMapCamera = reliefMapCamera,
+                    daylightOverride = daylightOverride,
                 )
             },
         )

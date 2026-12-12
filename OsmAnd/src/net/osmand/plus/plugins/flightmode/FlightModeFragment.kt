@@ -175,6 +175,7 @@ class FlightModeFragment : BaseFullScreenFragment() {
 					onToggleReplay = viewModel::toggleReplayPlaying,
 					onAdvanceReplay = viewModel::advanceReplay,
 					onMapState = ::showReplayStateOnMap,
+					onCenterAircraft = ::centerAircraftOnMap,
 					onSplitMapBounds = ::updateSplitMapBounds,
 					onMapSatelliteBlend = { opacity ->
 						satelliteBlend = opacity
@@ -247,6 +248,7 @@ class FlightModeFragment : BaseFullScreenFragment() {
 					onExportJourney = { exportJourneyLauncher.launch(viewModel.suggestedExportName()) },
 					onOpenJourney = viewModel::openJourney,
 					onOpenJourneyDetails = viewModel::openJourneyDetails,
+					onConnectJourneys = viewModel::connectLocalJourneys,
 					onConfirmJournalNavigation = viewModel::confirmJournalNavigation,
 					onCancelJournalNavigation = viewModel::cancelJournalNavigation,
 					onClearTripLoadError = viewModel::clearTripLoadError,
@@ -437,19 +439,21 @@ class FlightModeFragment : BaseFullScreenFragment() {
 		if (viewModel.uiState.mapHeadingLocked) {
 			sample.bearingDegrees?.takeIf { it.isFinite() }?.let { mapView.rotateToAnimate(-it) }
 		}
-		if (viewModel.uiState.mapCenterLocked) {
-			mapView.setTarget31(net.osmand.util.MapUtils.get31TileNumberX(sample.longitude),
-				net.osmand.util.MapUtils.get31TileNumberY(sample.latitude))
-		} else mapView.setLatLon(sample.latitude, sample.longitude)
 		if (!flightMapViewInitialized) {
 			mapView.setElevationAngle(55f)
 			flightMapViewInitialized = true
 		}
+		centerAircraftOnMap(sample)
 		val now = System.currentTimeMillis()
 		if (now - lastMapRefreshMillis >= MAP_REFRESH_INTERVAL_MILLIS) {
 			lastMapRefreshMillis = now
 			mapView.refreshMap()
 		}
+	}
+
+	private fun centerAircraftOnMap(sample: FlightSample) {
+		val height = replayMapLayer?.visualHeightForSample(viewModel.uiState.trip, sample)
+		app.osmandMap.mapView.centerFlightAircraft(sample, height)
 	}
 
 	private fun openInternalTrack() {

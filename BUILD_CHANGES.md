@@ -1,3 +1,3 @@
-- Start GPS recording without entering cities or dates, and see the number of saved GPS points.
-- Add, reorder or update stopovers during or after a recording without changing the saved GPS track.
-- Keep GPS recording through unscheduled stopovers until it is stopped manually.
+- Join two local recordings at a stopover, and list flights by departure date in DD/MM/YYYY format.
+- Follow the aircraft at altitude, stabilize the red line beneath it, and turn on daylight in Window and Mixed views.
+- Close an unchanged flight replay without saving the journal again.
